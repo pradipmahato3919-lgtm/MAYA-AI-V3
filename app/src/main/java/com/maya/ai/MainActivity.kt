@@ -5,47 +5,98 @@ import android.app.Activity
 import android.os.Bundle
 import android.graphics.Color
 import android.view.Gravity
-import android.widget.LinearLayout
-import android.widget.TextView
-import android.widget.Button
+import android.view.ViewGroup
+import android.widget.*
 
 class MainActivity : Activity() {
+
+    private lateinit var chatBox: LinearLayout
+    private lateinit var messageInput: EditText
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val layout = LinearLayout(this).apply {
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(30, 30, 30, 30)
+            setPadding(18, 25, 18, 18)
             setBackgroundColor(Color.rgb(12, 10, 35))
         }
 
         val title = TextView(this).apply {
-            text = "MAYA AI 3"
-            textSize = 34f
-            setTextColor(Color.rgb(170, 120, 255))
+            text = "💜 MAYA AI 3"
+            textSize = 28f
             gravity = Gravity.CENTER
+            setTextColor(Color.rgb(190, 140, 255))
         }
 
         val subtitle = TextView(this).apply {
-            text = "Hello! I am Maya ❤️\nYour Personal AI Companion"
-            textSize = 18f
-            setTextColor(Color.WHITE)
+            text = "Your Personal AI Companion"
+            textSize = 14f
             gravity = Gravity.CENTER
+            setTextColor(Color.LTGRAY)
         }
 
-        val button = Button(this).apply {
-            text = "START CHAT"
+        chatBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(8, 15, 8, 15)
+        }
+
+        val scroll = ScrollView(this)
+        scroll.addView(chatBox)
+
+        messageInput = EditText(this).apply {
+            hint = "Message Maya..."
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.LTGRAY)
+            setSingleLine(true)
+        }
+
+        val sendButton = Button(this).apply {
+            text = "SEND ➤"
             setOnClickListener {
-                subtitle.text = "Hello Pradip! ❤️\nI am Maya. Let's talk!"
+                val message = messageInput.text.toString().trim()
+
+                if (message.isNotEmpty()) {
+                    addMessage("You: $message")
+                    addMessage(
+                        "Maya: I received your message, Pradip! ❤️ AI connection is coming next."
+                    )
+                    messageInput.text.clear()
+                    scroll.post {
+                        scroll.fullScroll(ScrollView.FOCUS_DOWN)
+                    }
+                }
             }
         }
 
-        layout.addView(title)
-        layout.addView(subtitle)
-        layout.addView(button)
+        root.addView(title)
+        root.addView(subtitle)
 
-        setContentView(layout)
+        root.addView(
+            scroll,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        )
+
+        root.addView(messageInput)
+        root.addView(sendButton)
+
+        addMessage("Maya: Hello Pradip! ❤️ Welcome back!")
+
+        setContentView(root)
+    }
+
+    private fun addMessage(message: String) {
+        val text = TextView(this).apply {
+            this.text = message
+            textSize = 16f
+            setTextColor(Color.WHITE)
+            setPadding(12, 12, 12, 12)
+        }
+
+        chatBox.addView(text)
     }
 }
