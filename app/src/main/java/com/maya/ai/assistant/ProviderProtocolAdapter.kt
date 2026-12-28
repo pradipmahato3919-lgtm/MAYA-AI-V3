@@ -66,11 +66,8 @@ private object GeminiProtocolAdapter : ProviderProtocolAdapter {
         }
     }
 
-    private companion object {
-        const val MODEL_PLACEHOLDER = "{model}"
-        const val MAX_TURNS = 40
-    }
-}
+
+
 
 private class OpenAiChatCompletionsAdapter(
     override val provider: ProviderId,
