@@ -63,6 +63,26 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
         tts = TextToSpeech(this, this)
         buildScreen()
         restoreHistory()
+        handleWakeCommand(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleWakeCommand(intent)
+    }
+
+    private fun handleWakeCommand(intent: Intent?) {
+        val wakeIntent = intent ?: return
+        val command = wakeIntent.getStringExtra(WakeWordService.EXTRA_WAKE_COMMAND) ?: return
+        if (command.isNotBlank()) {
+            input.setText(command)
+            input.setSelection(command.length)
+            toast("Review the recognized request before sending.")
+        } else {
+            toast("Maya is ready. You can type a request.")
+        }
+        wakeIntent.removeExtra(WakeWordService.EXTRA_WAKE_COMMAND)
     }
 
     private fun readImageFile(file: File) {
@@ -353,15 +373,13 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
         addFeature(MayaFeature.CLOUD_BACKUP, "Encrypted backup and restore", true)
         addFeature(MayaFeature.UPDATES, "Version and APK update checks", true)
         addFeature(MayaFeature.PERSONAL_MEMORY, "Use approved personal memories in chat", false)
-        content.addView(toggle("Hey Maya background wake word (not available)", false).apply {
-            isEnabled = false
-        })
+        addFeature(MayaFeature.WAKE_WORD, "Hey Maya on-device wake phrase (higher battery use)", false)
         content.addView(Button(this).apply {
-            text = "Hey Maya wake word: unavailable"
+            text = "Wake phrase privacy and battery details"
             setOnClickListener {
                 AlertDialog.Builder(this@MayaActivity)
-                    .setTitle("Wake word is not active")
-                    .setMessage("This build has no low-power, on-device wake-word detector. MAYA never listens in the background. The microphone is used only after you tap Voice input and approve Android's permission.")
+                    .setTitle("Optional foreground listening")
+                    .setMessage("When enabled, MAYA keeps the microphone active and uses Android's on-device speech recognizer on Android 12 or newer. This is not a low-power hardware detector and can use more battery. A persistent notification provides a Stop control. Audio is not sent to MAYA's AI providers. After “Hey Maya” or “हे माया”, MAYA stops listening and places the recognized words in the chat for you to review; nothing is sent automatically. Android must provide an on-device recognizer, and microphone and notification permissions are required.")
                     .setPositiveButton("OK", null)
                     .show()
             }
@@ -439,11 +457,80 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
                 preferences.voiceEnabled = ttsToggle.isChecked
                 preferences.speechLanguage = listOf("auto", "hi-IN", "en-IN", "hinglish")[languageSpinner.selectedItemPosition]
                 featureToggles.forEach { (feature, checkbox) ->
-                    preferences.setFeatureEnabled(feature, checkbox.isChecked)
+                    if (feature != MayaFeature.WAKE_WORD) {
+                        preferences.setFeatureEnabled(feature, checkbox.isChecked)
+                    }
                 }
+                val wantsWakeWord = featureToggles[MayaFeature.WAKE_WORD]?.isChecked == true
+                val wakeWordEnabled = preferences.featureEnabled(MayaFeature.WAKE_WORD, false)
+                if (wantsWakeWord && !wakeWordEnabled) beginWakeWordSetup()
+                else if (!wantsWakeWord && wakeWordEnabled) stopWakeWordService()
                 connectionStatus.text = if (preferences.offline) "Offline mode · ready to chat" else "Ready · configure a provider to chat"
             }
             .show()
+    }
+
+    private fun beginWakeWordSetup() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            showError("Hey Maya requires Android 12 or newer with an on-device speech recognizer.")
+            return
+        }
+        if (!android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
+            showError("This device does not provide an on-device speech recognizer. Wake phrase listening was not enabled.")
+            return
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_WAKE_AUDIO)
+            return
+        }
+        requestWakeNotificationPermission()
+    }
+
+    private fun requestWakeNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_WAKE_NOTIFICATIONS)
+            return
+        }
+        confirmWakeWordDisclosure()
+    }
+
+    private fun confirmWakeWordDisclosure() {
+        AlertDialog.Builder(this)
+            .setTitle("Enable Hey Maya?")
+            .setMessage("MAYA will continuously use the microphone while this foreground service is active. On-device speech recognition listens for the wake phrase; battery use may increase. A persistent notification includes a Stop button. Detected words stay on this device until you review and choose whether to send them. Enable listening now?")
+            .setNegativeButton("Not now") { _, _ ->
+                preferences.setFeatureEnabled(MayaFeature.WAKE_WORD, false)
+            }
+            .setPositiveButton("Enable listening") { _, _ ->
+                preferences.setFeatureEnabled(MayaFeature.WAKE_WORD, true)
+                startWakeWordService()
+            }
+            .show()
+    }
+
+    private fun startWakeWordService() {
+        val serviceIntent = Intent(this, WakeWordService::class.java)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(serviceIntent)
+            else startService(serviceIntent)
+        } catch (_: SecurityException) {
+            preferences.setFeatureEnabled(MayaFeature.WAKE_WORD, false)
+            showError("Android did not allow the microphone service to start. Check microphone and notification permissions.")
+        } catch (_: IllegalStateException) {
+            preferences.setFeatureEnabled(MayaFeature.WAKE_WORD, false)
+            showError("Android could not start the foreground listening service.")
+        }
+    }
+
+    private fun stopWakeWordService() {
+        preferences.setFeatureEnabled(MayaFeature.WAKE_WORD, false)
+        try {
+            startService(Intent(this, WakeWordService::class.java).setAction(WakeWordService.ACTION_STOP))
+        } catch (_: IllegalStateException) {
+            showError("MAYA could not stop the listening service. Use its persistent notification to stop listening.")
+        }
     }
 
     private lateinit var offlineToggle: CheckBox
@@ -1151,8 +1238,20 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == REQUEST_AUDIO && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) startVoiceInput()
-        else if (requestCode == REQUEST_AUDIO) showError("Microphone access is needed for voice input.")
+        when (requestCode) {
+            REQUEST_AUDIO -> {
+                if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) startVoiceInput()
+                else showError("Microphone access is needed for voice input.")
+            }
+            REQUEST_WAKE_AUDIO -> {
+                if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) requestWakeNotificationPermission()
+                else showError("Microphone access is required for Hey Maya. Listening was not enabled.")
+            }
+            REQUEST_WAKE_NOTIFICATIONS -> {
+                if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) confirmWakeWordDisclosure()
+                else showError("Notifications are required to show the listening status and Stop control.")
+            }
+        }
     }
 
     override fun onPause() {
@@ -1178,6 +1277,8 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
         )
         private const val REQUEST_AUDIO = 20
         private const val REQUEST_SPEECH = 21
+        private const val REQUEST_WAKE_AUDIO = 28
+        private const val REQUEST_WAKE_NOTIFICATIONS = 29
         private const val REQUEST_CAMERA = 22
         private const val REQUEST_IMAGE = 23
         private const val REQUEST_EXPORT = 24
