@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -13,8 +14,10 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
 import android.text.InputType
@@ -28,12 +31,14 @@ import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.util.Locale
 import java.util.concurrent.Executors
 
@@ -48,6 +53,9 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
     private val io = Executors.newSingleThreadExecutor()
     private var ttsReady = false
     private var attachedImage: String? = null
+    private var pendingUpdate: File? = null
+    private var captureImageFile: File? = null
+    private var memoryDialog: AlertDialog? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -55,6 +63,24 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
         tts = TextToSpeech(this, this)
         buildScreen()
         restoreHistory()
+    }
+
+    private fun readImageFile(file: File) {
+        try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            var sampleSize = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / sampleSize > 1600) sampleSize *= 2
+            val bitmap = BitmapFactory.decodeFile(
+                file.absolutePath,
+                BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            ) ?: throw IllegalStateException("Could not decode the captured image.")
+            attachImage(bitmap)
+        } catch (exception: Exception) {
+            showError(exception.message ?: "Could not read the captured image.")
+        } finally {
+            file.delete()
+        }
     }
 
     private fun buildScreen() {
@@ -98,7 +124,11 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
         tools.addView(button("🖼", "Choose photo") { chooseImage() })
         tools.addView(button("🎙", "Voice input") { startVoiceInput() })
         tools.addView(button("⏰", "Set reminder") { showAlarmDialog() })
-        root.addView(tools)
+        tools.addView(button("▦", "Open app") { showAppPicker() })
+        root.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(tools)
+        })
 
         val composer = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
@@ -134,7 +164,8 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
         (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
             .hideSoftInputFromWindow(input.windowToken, 0)
 
-        val image = attachedImage
+        val image = if (featureEnabled(MayaFeature.VISION)) attachedImage else null
+        if (attachedImage != null && image == null) toast("Vision is disabled in Settings; the attached image was not sent.")
         if (image != null) addMessage("Image attached", fromMaya = false)
         attachedImage = null
         addMessage(text, fromMaya = false)
@@ -146,28 +177,80 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
             return
         }
         if (preferences.remember) preferences.append(ChatMessage("user", text))
-        val action = MayaActions.resolve(this, text)
-        if (action != null) {
+        val rememberRequest = REMEMBER_PATTERN.find(text)
+        if (rememberRequest != null) {
+            if (!preferences.personalMemoryEnabled) {
+                reply("Personal memory is turned off. Enable it in Settings before asking me to save a detail, Pradip.")
+                return
+            }
+            val detail = rememberRequest.groupValues.drop(1).firstOrNull { it.isNotBlank() }?.trim().orEmpty()
             AlertDialog.Builder(this)
-                .setTitle(action.title)
-                .setMessage(action.confirmation)
-                .setNegativeButton("Cancel") { _, _ -> reply("Of course, I cancelled that. 💜") }
-                .setPositiveButton("Continue") { _, _ -> action.run() }
+                .setTitle("Save this memory?")
+                .setMessage("Maya will keep this detail encrypted on this device and use it as context in future chats:\n\n$detail")
+                .setNegativeButton("Don't save") { _, _ -> reply("I won’t save that detail, Pradip. 💜") }
+                .setPositiveButton("Save") { _, _ ->
+                    try {
+                        preferences.saveMemory(detail)
+                        reply("I’ve saved that for you, Pradip. You can review or delete it in Settings → Manage personal memories.")
+                    } catch (exception: Exception) {
+                        showError(exception.message ?: "Could not save that memory.")
+                    }
+                }
                 .show()
             return
         }
+        if (MEMORY_QUESTION_PATTERN.containsMatchIn(text)) {
+            val savedMemories = try {
+                if (preferences.personalMemoryEnabled) preferences.memories() else emptyList()
+            } catch (exception: Exception) {
+                showError(exception.message ?: "Could not read saved memories.")
+                return
+            }
+            reply(
+                if (!preferences.personalMemoryEnabled) "Personal memory is off, Pradip. I’m not using saved personal details."
+                else if (savedMemories.isEmpty()) "I don’t have any saved personal details yet, Pradip."
+                else "Here’s what you asked me to remember:\n" + savedMemories.joinToString("\n") { "• ${it.text}" }
+            )
+            return
+        }
+        val action = MayaActions.resolve(this, text)
+        if (action != null) {
+            if (!featureEnabled(MayaFeature.PHONE_ACTIONS)) {
+                reply("App launching and reminders are disabled in Settings, Pradip.")
+            } else {
+                AlertDialog.Builder(this)
+                    .setTitle(action.title)
+                    .setMessage(action.confirmation)
+                    .setNegativeButton("Cancel") { _, _ -> reply("Of course, I cancelled that. 💜") }
+                    .setPositiveButton("Continue") { _, _ -> action.run() }
+                    .show()
+            }
+            return
+        }
         val config = try {
-            preferences.config()
+            if (featureEnabled(MayaFeature.AI_PROVIDERS)) preferences.config() else null
         } catch (exception: Exception) {
             showError(exception.message ?: "Provider settings are invalid.")
             return
         }
         if (config == null) {
-            reply(OfflineAssistant.reply(text))
+            reply(
+                if (image != null) {
+                    "I can’t analyze images while offline, Pradip. Enable an AI provider in Settings and try again."
+                } else {
+                    OfflineAssistant.reply(text)
+                }
+            )
             return
         }
         connectionStatus.text = "Connecting to ${config.provider}…"
-        AiProviderClient.send(config, context, text, image) { result ->
+        val approvedMemories = try {
+            if (preferences.personalMemoryEnabled) preferences.memories() else emptyList()
+        } catch (exception: Exception) {
+            showError(exception.message ?: "Could not read saved memories.")
+            return
+        }
+        AiProviderClient.send(config, context, text, image, approvedMemories) { result ->
             mainHandler.post {
                 result.fold(
                     onSuccess = ::reply,
@@ -184,7 +267,7 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
         addMessage(text, fromMaya = true)
         if (preferences.remember) preferences.append(ChatMessage("assistant", text))
         connectionStatus.text = if (preferences.offline) "Offline mode · ready to chat" else "Ready · ${preferences.provider}"
-        if (preferences.voiceEnabled && ttsReady) {
+        if (preferences.voiceEnabled && ttsReady && featureEnabled(MayaFeature.VOICE)) {
             val locale = if (text.any { it in '\u0900'..'\u097F' }) Locale("hi", "IN") else Locale.US
             val localVoices = tts.voices.orEmpty().filter {
                 !it.isNetworkConnectionRequired && it.locale.language == locale.language
@@ -233,6 +316,12 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(8), dp(20), dp(8))
         }
+        val featureToggles = linkedMapOf<String, CheckBox>()
+        fun addFeature(feature: String, title: String, defaultEnabled: Boolean = true) {
+            val checkbox = toggle(title, preferences.featureEnabled(feature, defaultEnabled))
+            featureToggles[feature] = checkbox
+            content.addView(checkbox)
+        }
         val provider = Spinner(this).apply {
             adapter = ArrayAdapter(
                 this@MayaActivity,
@@ -243,20 +332,52 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
         }
         content.addView(label("AI provider", 14f, MayaColors.text, true))
         content.addView(provider)
-        val offline = toggle("Offline basic assistant", preferences.offline)
-        val remember = toggle("Remember conversations on this device", preferences.remember)
-        val voice = toggle("Speak replies using on-device text-to-speech", preferences.voiceEnabled)
-        content.addView(offline)
-        content.addView(remember)
-        content.addView(voice)
+        content.addView(toggle("Offline basic assistant", preferences.offline).also { offlineToggle = it })
+        content.addView(toggle("Save chat history on this device", preferences.remember).also { historyToggle = it })
+        content.addView(toggle("Speak replies using on-device text-to-speech", preferences.voiceEnabled).also { ttsToggle = it })
+        content.addView(label("Speech recognition language", 14f, MayaColors.text, true))
+        val languageSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@MayaActivity,
+                android.R.layout.simple_spinner_dropdown_item,
+                listOf("Auto detect", "Hindi", "English (India)", "Hinglish")
+            )
+            setSelection(listOf("auto", "hi-IN", "en-IN", "hinglish").indexOf(preferences.speechLanguage).coerceAtLeast(0))
+        }
+        content.addView(languageSpinner)
+        content.addView(label("Optional modules", 14f, MayaColors.text, true))
+        addFeature(MayaFeature.AI_PROVIDERS, "Online AI providers", true)
+        addFeature(MayaFeature.VOICE, "Voice input and local speech output", true)
+        addFeature(MayaFeature.VISION, "Camera and image understanding", true)
+        addFeature(MayaFeature.PHONE_ACTIONS, "App launching and reminders", true)
+        addFeature(MayaFeature.CLOUD_BACKUP, "Encrypted backup and restore", true)
+        addFeature(MayaFeature.UPDATES, "Version and APK update checks", true)
+        addFeature(MayaFeature.PERSONAL_MEMORY, "Use approved personal memories in chat", false)
+        content.addView(toggle("Hey Maya background wake word (not available)", false).apply {
+            isEnabled = false
+        })
+        content.addView(Button(this).apply {
+            text = "Hey Maya wake word: unavailable"
+            setOnClickListener {
+                AlertDialog.Builder(this@MayaActivity)
+                    .setTitle("Wake word is not active")
+                    .setMessage("This build has no low-power, on-device wake-word detector. MAYA never listens in the background. The microphone is used only after you tap Voice input and approve Android's permission.")
+                    .setPositiveButton("OK", null)
+                    .show()
+            }
+        })
         content.addView(Button(this).apply {
             text = "API key, model, and endpoint…"
-            setOnClickListener { showProviderSettings(ProviderDefaults.providers[provider.selectedItemPosition]) }
+            setOnClickListener {
+                if (featureToggles[MayaFeature.AI_PROVIDERS]?.isChecked == true) {
+                    showProviderSettings(ProviderDefaults.providers[provider.selectedItemPosition])
+                } else showError("Enable Online AI providers first.")
+            }
         })
         content.addView(Button(this).apply {
             text = "Test provider connection"
             setOnClickListener {
-                if (offline.isChecked) {
+                if (offlineToggle.isChecked || featureToggles[MayaFeature.AI_PROVIDERS]?.isChecked != true) {
                     showError("Turn off offline mode to test the selected provider.")
                 } else {
                     testProvider(ProviderDefaults.providers[provider.selectedItemPosition])
@@ -264,16 +385,33 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
             }
         })
         content.addView(Button(this).apply {
-            text = "Export encrypted conversation backup"
-            setOnClickListener { promptBackupPassphrase(export = true) }
+            text = "Manage personal memories"
+            setOnClickListener { showMemoryManager() }
         })
         content.addView(Button(this).apply {
-            text = "Import encrypted conversation backup"
-            setOnClickListener { promptBackupPassphrase(export = false) }
+            text = "View saved chat history"
+            setOnClickListener { showSavedHistory() }
+        })
+        content.addView(Button(this).apply {
+            text = "Export encrypted history and memories"
+            setOnClickListener {
+                if (featureToggles[MayaFeature.CLOUD_BACKUP]?.isChecked == true) promptBackupPassphrase(export = true)
+                else showError("Enable encrypted backup and restore first.")
+            }
+        })
+        content.addView(Button(this).apply {
+            text = "Import encrypted history and memories"
+            setOnClickListener {
+                if (featureToggles[MayaFeature.CLOUD_BACKUP]?.isChecked == true) promptBackupPassphrase(export = false)
+                else showError("Enable encrypted backup and restore first.")
+            }
         })
         content.addView(Button(this).apply {
             text = "Check for updates"
-            setOnClickListener { checkUpdates() }
+            setOnClickListener {
+                if (featureToggles[MayaFeature.UPDATES]?.isChecked == true) checkUpdates()
+                else showError("Enable version and APK update checks first.")
+            }
         })
         content.addView(Button(this).apply {
             text = "Clear saved conversations"
@@ -288,20 +426,181 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
                     }.show()
             }
         })
+        val scrollableContent = ScrollView(this).apply { addView(content) }
         AlertDialog.Builder(this)
             .setTitle("Maya settings")
-            .setView(content)
+            .setView(scrollableContent)
             .setNegativeButton("Close", null)
             .setPositiveButton("Save") { _, _ ->
                 preferences.provider = ProviderDefaults.providers[provider.selectedItemPosition]
-                preferences.offline = offline.isChecked
-                if (preferences.remember && !remember.isChecked) preferences.clearHistory()
-                preferences.remember = remember.isChecked
-                preferences.voiceEnabled = voice.isChecked
+                preferences.offline = offlineToggle.isChecked
+                if (preferences.remember && !historyToggle.isChecked) preferences.clearHistory()
+                preferences.remember = historyToggle.isChecked
+                preferences.voiceEnabled = ttsToggle.isChecked
+                preferences.speechLanguage = listOf("auto", "hi-IN", "en-IN", "hinglish")[languageSpinner.selectedItemPosition]
+                featureToggles.forEach { (feature, checkbox) ->
+                    preferences.setFeatureEnabled(feature, checkbox.isChecked)
+                }
                 connectionStatus.text = if (preferences.offline) "Offline mode · ready to chat" else "Ready · configure a provider to chat"
             }
             .show()
     }
+
+    private lateinit var offlineToggle: CheckBox
+    private lateinit var historyToggle: CheckBox
+    private lateinit var ttsToggle: CheckBox
+
+    private fun showMemoryManager() {
+        val saved = try {
+            preferences.memories()
+        } catch (exception: Exception) {
+            showError(exception.message ?: "Could not read saved memories.")
+            return
+        }
+        val list = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            addView(label(
+                if (preferences.personalMemoryEnabled) {
+                    "Only details you approve are used as chat context. Stored encrypted on this device."
+                } else {
+                    "Personal memory is off. Saved items are not included in chats."
+                },
+                13f,
+                MayaColors.muted
+            ))
+            if (saved.isEmpty()) addView(label("No saved memories.", 14f, MayaColors.text))
+            saved.asReversed().forEach { memory ->
+                val row = LinearLayout(this@MayaActivity).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, dp(6), 0, dp(6))
+                }
+                row.addView(label(memory.text, 14f, MayaColors.text),
+                    LinearLayout.LayoutParams(0, -2, 1f))
+                row.addView(Button(this@MayaActivity).apply {
+                    text = "Edit"
+                    setOnClickListener { editMemory(memory) }
+                })
+                row.addView(Button(this@MayaActivity).apply {
+                    text = "Delete"
+                    setOnClickListener {
+                        AlertDialog.Builder(this@MayaActivity)
+                            .setMessage("Delete this saved memory?")
+                            .setNegativeButton("Cancel", null)
+                            .setPositiveButton("Delete") { _, _ ->
+                                try {
+                                    preferences.deleteMemory(memory.id)
+                                    showMemoryManager()
+                                } catch (exception: Exception) {
+                                    showError(exception.message ?: "Could not delete the memory.")
+                                }
+                            }
+                            .show()
+                    }
+                })
+                addView(row)
+            }
+        }
+        memoryDialog?.dismiss()
+        memoryDialog = AlertDialog.Builder(this)
+            .setTitle("Personal memories")
+            .setView(ScrollView(this).apply { addView(list) })
+            .setNegativeButton("Done", null)
+            .setPositiveButton("Add memory") { _, _ -> editMemory(null) }
+            .show()
+        memoryDialog?.setOnDismissListener { memoryDialog = null }
+    }
+
+    private fun editMemory(memory: MayaMemory?) {
+        val editor = EditText(this).apply {
+            hint = "Example: I prefer concise answers"
+            minLines = 2
+            maxLines = 5
+            setText(memory?.text.orEmpty())
+        }
+        AlertDialog.Builder(this)
+            .setTitle(if (memory == null) "Add a memory" else "Edit memory")
+            .setMessage("Only save details you are comfortable having Maya use in future chats. Maximum ${MayaPreferences.MAX_MEMORY_LENGTH} characters.")
+            .setView(editor)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Save") { _, _ ->
+                try {
+                    preferences.saveMemory(editor.text.toString(), memory?.id)
+                    showMemoryManager()
+                } catch (exception: Exception) {
+                    showError(exception.message ?: "Could not save the memory.")
+                }
+            }
+            .show()
+    }
+
+    private fun showSavedHistory() {
+        val history = try {
+            preferences.history().takeLast(40)
+        } catch (exception: Exception) {
+            showError(exception.message ?: "Could not read saved chat history.")
+            return
+        }
+        val content = if (history.isEmpty()) {
+            "No saved chat history. Turn on “Save chat history on this device” in Settings to keep future conversations."
+        } else {
+            history.joinToString("\n\n") {
+                "${if (it.role == "assistant") "MAYA" else "PRADIP"}: ${it.text}"
+            }
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Saved chat history")
+            .setMessage(content)
+            .setPositiveButton("Done", null)
+            .show()
+    }
+
+    private fun showAppPicker() {
+        if (!featureEnabled(MayaFeature.PHONE_ACTIONS)) {
+            showError("App launching and reminders are disabled in Settings.")
+            return
+        }
+        val query = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val apps = packageManager.queryIntentActivities(query, 0)
+            .filter { it.activityInfo.packageName != packageName }
+            .distinctBy { it.activityInfo.packageName }
+            .sortedBy { it.loadLabel(packageManager).toString().lowercase(Locale.getDefault()) }
+        if (apps.isEmpty()) {
+            showError("No launchable apps were found.")
+            return
+        }
+        val names = apps.map { it.loadLabel(packageManager).toString() }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Choose an app")
+            .setItems(names) { _, index ->
+                val info = apps[index].activityInfo
+                val launch = packageManager.getLaunchIntentForPackage(info.packageName)
+                if (launch == null || launch.resolveActivity(packageManager) == null) {
+                    showError("${names[index]} is no longer available.")
+                } else {
+                    AlertDialog.Builder(this)
+                        .setTitle("Confirm app launch")
+                        .setMessage("Open ${names[index]}?")
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton("Open") { _, _ ->
+                            try {
+                                startActivity(launch)
+                            } catch (_: ActivityNotFoundException) {
+                                showError("${names[index]} is no longer available.")
+                            }
+                        }
+                        .show()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun featureEnabled(feature: String) =
+        preferences.featureEnabled(
+            feature,
+            defaultValue = feature != MayaFeature.PERSONAL_MEMORY && feature != MayaFeature.WAKE_WORD
+        )
 
     private fun showProviderSettings(name: String) {
         val model = EditText(this).apply {
@@ -346,6 +645,10 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     private fun testProvider(name: String) {
+        if (!featureEnabled(MayaFeature.AI_PROVIDERS)) {
+            showError("Online AI providers are disabled in Settings.")
+            return
+        }
         val config = try {
             preferences.config(name, allowOffline = true)
         } catch (exception: Exception) {
@@ -368,14 +671,32 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     private fun startVoiceInput() {
+        if (!featureEnabled(MayaFeature.VOICE)) {
+            showError("Voice input is disabled in Settings.")
+            return
+        }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_AUDIO)
             return
         }
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
             putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to Maya")
+            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            when (preferences.speechLanguage) {
+                "hi-IN" -> putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
+                "en-IN" -> putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
+                "hinglish" -> {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
+                    putExtra("android.speech.extra.LANGUAGE_SWITCH_ALLOWED", true)
+                }
+                else -> {
+                    if (Build.VERSION.SDK_INT >= 34) {
+                        putExtra("android.speech.extra.LANGUAGE_DETECTION_ALLOWED", true)
+                        putExtra("android.speech.extra.LANGUAGE_SWITCH_ALLOWED", true)
+                    }
+                }
+            }
         }
         try {
             startActivityForResult(intent, REQUEST_SPEECH)
@@ -385,15 +706,44 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     private fun captureImage() {
-        val intent = Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE)
+        if (!featureEnabled(MayaFeature.VISION)) {
+            showError("Camera and image understanding are disabled in Settings.")
+            return
+        }
+        val folder = File(cacheDir, "images")
+        if (!folder.isDirectory && !folder.mkdirs()) {
+            showError("Could not prepare temporary camera storage.")
+            return
+        }
+        val output = File(folder, MayaUpdateProvider.CAPTURE_NAME)
+        if (output.exists() && !output.delete()) {
+            showError("Could not clear the previous temporary image.")
+            return
+        }
+        val uri = Uri.parse("content://$packageName.updates/${MayaUpdateProvider.CAPTURE_NAME}")
+        val intent = Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE).apply {
+            putExtra(android.provider.MediaStore.EXTRA_OUTPUT, uri)
+            clipData = ClipData.newRawUri("MAYA photo", uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        }
         if (intent.resolveActivity(packageManager) == null) {
             showError("No camera app is available on this device.")
         } else {
-            startActivityForResult(intent, REQUEST_CAMERA)
+            captureImageFile = output
+            try {
+                startActivityForResult(intent, REQUEST_CAMERA)
+            } catch (_: ActivityNotFoundException) {
+                captureImageFile = null
+                showError("Could not open the camera app.")
+            }
         }
     }
 
     private fun chooseImage() {
+        if (!featureEnabled(MayaFeature.VISION)) {
+            showError("Camera and image understanding are disabled in Settings.")
+            return
+        }
         val intent = Intent(Intent.ACTION_GET_CONTENT).apply { type = "image/*" }
         try {
             startActivityForResult(Intent.createChooser(intent, "Choose an image"), REQUEST_IMAGE)
@@ -433,6 +783,10 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     private fun showAlarmDialog() {
+        if (!featureEnabled(MayaFeature.PHONE_ACTIONS)) {
+            showError("App launching and reminders are disabled in Settings.")
+            return
+        }
         val title = EditText(this).apply { hint = "Reminder title"; setSingleLine(true) }
         val hour = EditText(this).apply { hint = "Hour (0–23)"; inputType = InputType.TYPE_CLASS_NUMBER }
         val minute = EditText(this).apply { hint = "Minute (0–59)"; inputType = InputType.TYPE_CLASS_NUMBER }
@@ -472,6 +826,10 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     private fun promptBackupPassphrase(export: Boolean) {
+        if (!featureEnabled(MayaFeature.CLOUD_BACKUP)) {
+            showError("Encrypted backup and restore are disabled in Settings.")
+            return
+        }
         val field = EditText(this).apply {
             hint = "At least 8 characters"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
@@ -525,6 +883,10 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
     private var backupPassphrase: CharArray? = null
 
     private fun checkUpdates() {
+        if (!featureEnabled(MayaFeature.UPDATES)) {
+            showError("Version and APK update checks are disabled in Settings.")
+            return
+        }
         connectionStatus.text = "Checking for updates…"
         io.execute {
             val result = UpdateChecker.latest()
@@ -532,12 +894,21 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
                 result.fold(
                     { release ->
                         connectionStatus.text = "Ready · ${BuildConfig.VERSION_NAME}"
+                        val newer = UpdateChecker.isNewer(release.version, BuildConfig.VERSION_NAME)
+                        val hasApk = newer && release.apkUrl != null
                         AlertDialog.Builder(this)
-                            .setTitle("Latest release: ${release.version}")
-                            .setMessage("Open the MAYA AI 3 release page to view available downloads.")
+                            .setTitle(if (newer) "MAYA ${release.version} is available" else "MAYA is up to date")
+                            .setMessage(
+                                if (hasApk) {
+                                    "Download the APK from the official GitHub release. Android will verify its signature and ask you to confirm installation."
+                                } else {
+                                    "Latest release: ${release.version}. Open the official GitHub release page for details."
+                                }
+                            )
                             .setNegativeButton("Close", null)
-                            .setPositiveButton("View release") { _, _ ->
-                                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(release.url)))
+                            .setPositiveButton(if (hasApk) "Download update" else "View release") { _, _ ->
+                                if (hasApk) downloadUpdate(release)
+                                else openReleasePage(release.url)
                             }.show()
                     },
                     { showError(it.message ?: "Could not check for updates."); connectionStatus.text = "Ready" }
@@ -545,6 +916,109 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
             }
         }
     }
+
+        private fun downloadUpdate(release: UpdateChecker.Release) {
+            connectionStatus.text = "Downloading update…"
+            io.execute {
+                val result = runCatching {
+                    val apk = UpdateChecker.download(this, release)
+                    val archive = UpdateChecker.archivePackage(this, apk)
+                        ?: throw IllegalStateException("The downloaded file is not a valid Android package.")
+                    require(archive.packageName == packageName) {
+                        "The APK package does not match this MAYA installation."
+                    }
+                    val archiveVersion = archive.versionName
+                        ?: throw IllegalStateException("The APK has no version name.")
+                    require(
+                        !UpdateChecker.isNewer(release.version, archiveVersion) &&
+                            !UpdateChecker.isNewer(archiveVersion, release.version)
+                    ) { "The APK version does not match the published GitHub release." }
+                    require(UpdateChecker.isNewer(archiveVersion, BuildConfig.VERSION_NAME)) {
+                        "The downloaded APK is not newer than this installation."
+                    }
+                    apk
+                }
+                mainHandler.post {
+                    result.fold(
+                        { apk ->
+                            connectionStatus.text = "Update downloaded · awaiting confirmation"
+                            pendingUpdate = apk
+                            AlertDialog.Builder(this)
+                                .setTitle("Install MAYA ${release.version}?")
+                                .setMessage("Android's package installer will verify the APK signature and show its own final confirmation. No installation happens until you approve it there.")
+                                .setNegativeButton("Not now") { _, _ -> clearPendingUpdate() }
+                                .setPositiveButton("Continue") { _, _ -> installUpdate(apk) }
+                                .show()
+                        },
+                        {
+                            connectionStatus.text = "Ready"
+                            showError("Update download failed: ${it.message ?: "invalid update"}")
+                        }
+                    )
+                }
+            }
+        }
+
+        private fun installUpdate(apk: File) {
+            try {
+                require(apk.isFile && apk.parentFile?.canonicalFile == File(cacheDir, "updates").canonicalFile) {
+                    "The downloaded update is no longer available."
+                }
+            } catch (exception: Exception) {
+                clearPendingUpdate()
+                showError(exception.message ?: "The downloaded update is no longer available.")
+                return
+            }
+            pendingUpdate = apk
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+                AlertDialog.Builder(this)
+                    .setTitle("Allow this update")
+                    .setMessage("Android requires you to allow installs from MAYA before showing its package installer.")
+                    .setNegativeButton("Cancel") { _, _ -> clearPendingUpdate() }
+                    .setPositiveButton("Open settings") { _, _ ->
+                        try {
+                            startActivityForResult(
+                                Intent("android.settings.MANAGE_UNKNOWN_APP_SOURCES", Uri.parse("package:$packageName")),
+                                REQUEST_INSTALL_PERMISSION
+                            )
+                        } catch (_: ActivityNotFoundException) {
+                            clearPendingUpdate()
+                            showError("Android install-source settings are unavailable.")
+                        }
+                    }
+                    .show()
+                return
+            }
+            launchPackageInstaller(apk)
+        }
+
+        private fun launchPackageInstaller(apk: File) {
+            val uri = Uri.parse("content://$packageName.updates/${MayaUpdateProvider.APK_NAME}")
+            val intent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+                setDataAndType(uri, MayaUpdateProvider.APK_MIME_TYPE)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                putExtra(Intent.EXTRA_RETURN_RESULT, true)
+            }
+            try {
+                startActivityForResult(intent, REQUEST_INSTALL)
+            } catch (_: ActivityNotFoundException) {
+                clearPendingUpdate()
+                showError("Android's package installer is unavailable.")
+            }
+        }
+
+        private fun clearPendingUpdate() {
+            pendingUpdate?.delete()
+            pendingUpdate = null
+        }
+
+        private fun openReleasePage(url: String) {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            } catch (_: ActivityNotFoundException) {
+                showError("No browser is available to open the release page.")
+            }
+        }
 
     private fun toggle(caption: String, checked: Boolean) =
         CheckBox(this).apply {
@@ -592,6 +1066,39 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
     @Deprecated("Uses platform intents for API 23 compatibility")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_INSTALL_PERMISSION) {
+            val apk = pendingUpdate
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && packageManager.canRequestPackageInstalls() && apk != null) {
+                launchPackageInstaller(apk)
+            } else {
+                clearPendingUpdate()
+                toast("Update installation was not allowed.")
+            }
+            return
+        }
+        if (requestCode == REQUEST_INSTALL) {
+            clearPendingUpdate()
+            connectionStatus.text = "Ready"
+            if (resultCode == RESULT_OK) toast("Android accepted the update installation.")
+            else toast("Update installation was cancelled or did not complete.")
+            return
+        }
+        if (requestCode == REQUEST_CAMERA) {
+            val file = captureImageFile
+            captureImageFile = null
+            if (resultCode != RESULT_OK) {
+                file?.delete()
+                return
+            }
+            if (file?.isFile == true && file.length() > 0L) {
+                readImageFile(file)
+            } else {
+                file?.delete()
+                cameraBitmap(data ?: return)?.let(::attachImage)
+                    ?: showError("The camera did not return an image.")
+            }
+            return
+        }
         if (resultCode != RESULT_OK || data == null) {
             if (requestCode == REQUEST_EXPORT || requestCode == REQUEST_IMPORT) {
                 backupPassphrase?.fill('\u0000')
@@ -602,8 +1109,6 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
         when (requestCode) {
             REQUEST_SPEECH -> data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
                 ?.firstOrNull()?.let { input.setText(it); sendMessage() }
-            REQUEST_CAMERA -> cameraBitmap(data)?.let(::attachImage)
-                ?: showError("The camera did not return an image.")
             REQUEST_IMAGE -> data.data?.let(::readImage)
             REQUEST_EXPORT, REQUEST_IMPORT -> handleBackup(requestCode, data.data)
         }
@@ -619,7 +1124,7 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
         io.execute {
             val result = runCatching {
                 if (requestCode == REQUEST_EXPORT) {
-                    MayaBackup.export(this, uri, preferences.history(), passphrase)
+                    MayaBackup.export(this, uri, preferences.history(), preferences.memories(), passphrase)
                     null
                 } else MayaBackup.import(this, uri, passphrase)
             }
@@ -628,7 +1133,8 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
                 result.fold(
                     { history ->
                         if (requestCode == REQUEST_IMPORT && history != null) {
-                            preferences.replaceHistory(history)
+                            preferences.replaceHistory(history.history)
+                            preferences.replaceMemories(history.memories)
                             messages.removeAllViews()
                             restoreHistory()
                         }
@@ -661,11 +1167,22 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     companion object {
+        private val REMEMBER_PATTERN =
+            Regex(
+                "^(?:please\\s+)?remember(?: that)?\\s+(.+)$|^याद रखना\\s+(.+)$",
+                RegexOption.IGNORE_CASE
+            )
+        private val MEMORY_QUESTION_PATTERN = Regex(
+            "\\b(what do you remember|what have you remembered|show my memories|what do you know about me)\\b|तुम्हें मेरे बारे में क्या याद है|मेरी यादें",
+            RegexOption.IGNORE_CASE
+        )
         private const val REQUEST_AUDIO = 20
         private const val REQUEST_SPEECH = 21
         private const val REQUEST_CAMERA = 22
         private const val REQUEST_IMAGE = 23
         private const val REQUEST_EXPORT = 24
         private const val REQUEST_IMPORT = 25
+        private const val REQUEST_INSTALL_PERMISSION = 26
+        private const val REQUEST_INSTALL = 27
     }
 }

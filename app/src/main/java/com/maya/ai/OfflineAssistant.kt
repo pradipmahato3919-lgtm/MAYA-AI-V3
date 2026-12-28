@@ -8,6 +8,8 @@ internal object OfflineAssistant {
                 "Hello Pradip! 💜 Kaise ho? I’m here for you."
             "your name" in text || "who are you" in text || "तुम कौन" in text ->
                 "Main Maya hoon, Pradip — your friendly personal assistant. 💜"
+            "help" == text || "what can you do" in text || "मदद" in text ->
+                "I can chat offline, tell you the time and date, help you set an alarm, open supported apps, and use saved memories when you enable them. AI chat and image understanding need a configured provider."
             "time" in text || "समय" in text ->
                 "Pradip, your device’s current time is ${java.text.SimpleDateFormat("h:mm a", java.util.Locale.getDefault()).format(java.util.Date())}."
             "date" in text || "तारीख" in text ->
