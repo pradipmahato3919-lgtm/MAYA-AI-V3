@@ -1,6 +1,7 @@
 package com.maya.ai
 
 import android.content.Context
+import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -15,8 +16,14 @@ internal data class ProviderConfig(
     val endpoint: String
 )
 
-internal class MayaPreferences(context: Context) {
-    private val prefs = context.getSharedPreferences("maya_private", Context.MODE_PRIVATE)
+internal class MayaPreferences(
+    private val prefs: SharedPreferences,
+    private val encryptMemory: (String) -> String = SecureStore::encrypt,
+    private val decryptMemory: (String) -> String = SecureStore::decrypt
+) {
+    constructor(context: Context) : this(
+        context.getSharedPreferences("maya_private", Context.MODE_PRIVATE)
+    )
 
     var provider: String
         get() = prefs.getString("provider", "Gemini") ?: "Gemini"
@@ -115,20 +122,26 @@ internal class MayaPreferences(context: Context) {
     fun memories(): List<MayaMemory> {
         val saved = prefs.getString("memories", null) ?: return emptyList()
         return try {
-            val array = JSONArray(SecureStore.decrypt(saved))
+            val array = JSONArray(decryptMemory(saved))
             (0 until array.length()).map { index ->
                 val row = array.getJSONObject(index)
-                MayaMemory(row.getString("id"), row.getString("text"), row.getLong("updatedAt"))
+                val text = row.getString("text")
+                require(text.length <= MAX_MEMORY_LENGTH) {
+                    "Saved personal memories contain an oversized entry."
+                }
+                MayaMemory(row.getString("id"), text, row.getLong("updatedAt"))
             }.takeLast(MAX_MEMORIES)
         } catch (exception: Exception) {
-            throw IllegalStateException("Saved personal memories could not be decrypted.", exception)
+            throw IllegalStateException("Saved personal memories could not be read.", exception)
         }
     }
 
     fun saveMemory(text: String, id: String? = null): MayaMemory {
+        require(text.length <= MAX_MEMORY_LENGTH) {
+            "Memories must be $MAX_MEMORY_LENGTH characters or less."
+        }
         val value = text.trim()
         require(value.isNotEmpty()) { "A memory cannot be empty." }
-        require(value.length <= MAX_MEMORY_LENGTH) { "Memories must be $MAX_MEMORY_LENGTH characters or less." }
         val current = memories().toMutableList()
         val memory = MayaMemory(id ?: UUID.randomUUID().toString(), value, System.currentTimeMillis())
         val index = current.indexOfFirst { it.id == memory.id }
@@ -142,6 +155,10 @@ internal class MayaPreferences(context: Context) {
     }
 
     fun replaceMemories(memories: List<MayaMemory>) {
+        require(memories.all { it.text.isNotBlank() && it.text.length <= MAX_MEMORY_LENGTH }) {
+            "Replacement contains an invalid memory."
+        }
+        this.memories()
         storeMemories(memories.takeLast(MAX_MEMORIES))
     }
 
@@ -153,12 +170,12 @@ internal class MayaPreferences(context: Context) {
                 .put("text", it.text)
                 .put("updatedAt", it.updatedAt))
         }
-        prefs.edit().putString("memories", SecureStore.encrypt(array.toString())).apply()
+        prefs.edit().putString("memories", encryptMemory(array.toString())).apply()
     }
 
     companion object {
-        const val MAX_MEMORIES = 50
-        const val MAX_MEMORY_LENGTH = 500
+        const val MAX_MEMORIES = 100
+        const val MAX_MEMORY_LENGTH = 1000
     }
 }
 
