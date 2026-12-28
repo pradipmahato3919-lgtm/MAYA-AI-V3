@@ -3,6 +3,7 @@ package com.maya.ai
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.Dialog
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Intent
@@ -19,7 +20,10 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.speech.RecognizerIntent
+import android.speech.RecognitionListener
+import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
@@ -48,6 +52,7 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
     private lateinit var scroll: ScrollView
     private lateinit var input: EditText
     private lateinit var connectionStatus: TextView
+    private lateinit var mayaAvatar: MayaAvatarView
     private lateinit var tts: TextToSpeech
     private val mainHandler = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
@@ -56,6 +61,10 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
     private var pendingUpdate: File? = null
     private var captureImageFile: File? = null
     private var memoryDialog: AlertDialog? = null
+    private var voiceDialog: Dialog? = null
+    private var voiceAvatar: MayaAvatarView? = null
+    private var voiceStatus: TextView? = null
+    private var voiceRecognizer: SpeechRecognizer? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -113,7 +122,8 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
             )
         }
         val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        header.addView(MayaAvatarView(this), LinearLayout.LayoutParams(dp(72), dp(72)))
+        mayaAvatar = MayaAvatarView(this).apply { pose = MayaPose.WAVING }
+        header.addView(mayaAvatar, LinearLayout.LayoutParams(dp(72), dp(72)))
         val labels = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), 0, 0, 0)
@@ -175,11 +185,17 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
         composer.addView(button("➤", "Send") { sendMessage() })
         root.addView(composer)
         setContentView(root)
+        mainHandler.postDelayed({
+            if (::mayaAvatar.isInitialized && mayaAvatar.pose == MayaPose.WAVING) {
+                mayaAvatar.pose = MayaPose.IDLE
+            }
+        }, WELCOME_POSE_DURATION_MS)
     }
 
     private fun sendMessage() {
         val text = input.text.toString().trim()
         if (text.isEmpty()) return
+        setVoiceState(MayaPose.THINKING, "Maya is thinking…")
         input.text.clear()
         (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
             .hideSoftInputFromWindow(input.windowToken, 0)
@@ -284,6 +300,7 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     private fun reply(text: String) {
+        setVoiceState(MayaPose.HAPPY, "Maya is ready for another request.")
         addMessage(text, fromMaya = true)
         if (preferences.remember) preferences.append(ChatMessage("assistant", text))
         connectionStatus.text = if (preferences.offline) "Offline mode · ready to chat" else "Ready · ${preferences.provider}"
@@ -298,9 +315,18 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
                 toast("No on-device ${locale.displayLanguage} voice is installed.")
             } else {
                 tts.voice = voice
-                tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "maya-reply")
+                setVoiceState(MayaPose.SPEAKING, "Maya is speaking.")
+                if (tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "maya-reply") == TextToSpeech.ERROR) {
+                    setVoiceState(MayaPose.HAPPY, "Maya is ready for another request.")
+                }
             }
         }
+    }
+
+    private fun setVoiceState(pose: MayaPose, status: String) {
+        if (::mayaAvatar.isInitialized) mayaAvatar.pose = pose
+        voiceAvatar?.pose = pose
+        voiceStatus?.text = status
     }
 
     private fun addMessage(text: String, fromMaya: Boolean) {
@@ -766,30 +792,230 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_AUDIO)
             return
         }
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to Maya")
-            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-            when (preferences.speechLanguage) {
-                "hi-IN" -> putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
-                "en-IN" -> putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
-                "hinglish" -> {
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
-                    putExtra("android.speech.extra.LANGUAGE_SWITCH_ALLOWED", true)
-                }
-                else -> {
-                    if (Build.VERSION.SDK_INT >= 34) {
-                        putExtra("android.speech.extra.LANGUAGE_DETECTION_ALLOWED", true)
-                        putExtra("android.speech.extra.LANGUAGE_SWITCH_ALLOWED", true)
+        showVoiceScreen()
+        startInAppVoiceRecognition()
+    }
+
+    private fun showVoiceScreen() {
+        if (voiceDialog?.isShowing == true) return
+        val dialog = Dialog(this, android.R.style.Theme_Material_NoActionBar_Fullscreen)
+        val screen = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(24), dp(32), dp(24), dp(24))
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(MayaColors.background, 0xFF17123F.toInt())
+            )
+        }
+        val avatar = MayaAvatarView(this).apply { pose = MayaPose.IDLE }
+        voiceAvatar = avatar
+        val statusLabel = label("Tap the microphone to speak.", 17f, MayaColors.text, true).apply {
+            gravity = Gravity.CENTER
+            setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE)
+        }
+        voiceStatus = statusLabel
+
+        screen.addView(label("MAYA VOICE", 24f, MayaColors.accent, true))
+        screen.addView(avatar, LinearLayout.LayoutParams(dp(240), dp(300)).apply {
+            topMargin = dp(20)
+            bottomMargin = dp(12)
+        })
+        screen.addView(statusLabel)
+        screen.addView(
+            label("Speak naturally. Maya will listen and reply aloud when voice replies are enabled.",
+                14f, MayaColors.muted).apply { gravity = Gravity.CENTER },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, -2).apply {
+                topMargin = dp(10)
+                bottomMargin = dp(24)
+            }
+        )
+
+        val controls = LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            addView(button("🎙", "Start listening") { startInAppVoiceRecognition() })
+            addView(button("⌕", "Use system speech recognition") { startSystemVoiceFallback() })
+            addView(button("✕", "Close voice screen") { dialog.dismiss() })
+        }
+        screen.addView(controls)
+
+        dialog.setContentView(screen)
+        dialog.setCancelable(true)
+        dialog.setOnDismissListener { onVoiceScreenDismissed() }
+        voiceDialog = dialog
+        mayaAvatar.visibility = View.INVISIBLE
+        dialog.show()
+        dialog.window?.setLayout(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        )
+    }
+
+    private fun startInAppVoiceRecognition() {
+        if (voiceDialog?.isShowing != true) return
+        if (!featureEnabled(MayaFeature.VOICE)) {
+            setVoiceState(MayaPose.IDLE, "Voice input is disabled in Settings.")
+            return
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            setVoiceState(MayaPose.IDLE, "Microphone permission is required.")
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_AUDIO)
+            return
+        }
+        releaseVoiceRecognizer(cancel = true)
+        if (::tts.isInitialized) tts.stop()
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            startSystemVoiceFallback()
+            return
+        }
+
+        val recognizer = try {
+            SpeechRecognizer.createSpeechRecognizer(this)
+        } catch (_: IllegalStateException) {
+            startSystemVoiceFallback()
+            return
+        } catch (_: SecurityException) {
+            setVoiceState(MayaPose.IDLE, "Microphone access is unavailable.")
+            showError("Microphone access is needed for voice input.")
+            return
+        }
+        voiceRecognizer = recognizer
+        recognizer.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {
+                mainHandler.post {
+                    if (voiceRecognizer === recognizer) {
+                        setVoiceState(MayaPose.LISTENING, "Listening…")
                     }
                 }
             }
-        }
+
+            override fun onBeginningOfSpeech() {
+                mainHandler.post { setVoiceState(MayaPose.LISTENING, "I’m listening.") }
+            }
+
+            override fun onRmsChanged(rmsdB: Float) = Unit
+            override fun onBufferReceived(buffer: ByteArray?) = Unit
+
+            override fun onEndOfSpeech() {
+                mainHandler.post { setVoiceState(MayaPose.THINKING, "Processing what you said…") }
+            }
+
+            override fun onError(error: Int) {
+                mainHandler.post {
+                    if (voiceRecognizer !== recognizer) return@post
+                    releaseVoiceRecognizer(cancel = false)
+                    if (error == SpeechRecognizer.ERROR_NO_MATCH ||
+                        error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                    ) {
+                        setVoiceState(MayaPose.IDLE, "No speech detected. Tap the microphone to try again.")
+                    } else {
+                        startSystemVoiceFallback()
+                    }
+                }
+            }
+
+            override fun onResults(results: Bundle?) {
+                val recognized = results
+                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull()
+                    ?.trim()
+                mainHandler.post {
+                    if (voiceRecognizer !== recognizer) return@post
+                    releaseVoiceRecognizer(cancel = false)
+                    handleVoiceTranscript(recognized)
+                }
+            }
+
+            override fun onPartialResults(partialResults: Bundle?) {
+                val partial = partialResults
+                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull()
+                    ?.trim()
+                if (!partial.isNullOrBlank()) {
+                    mainHandler.post {
+                        if (voiceRecognizer === recognizer) {
+                            setVoiceState(MayaPose.LISTENING, "I heard: $partial")
+                        }
+                    }
+                }
+            }
+
+            override fun onEvent(eventType: Int, params: Bundle?) = Unit
+        })
+        setVoiceState(MayaPose.LISTENING, "Starting microphone…")
         try {
-            startActivityForResult(intent, REQUEST_SPEECH)
+            recognizer.startListening(voiceRecognitionIntent())
+        } catch (_: IllegalStateException) {
+            releaseVoiceRecognizer(cancel = true)
+            startSystemVoiceFallback()
+        } catch (_: SecurityException) {
+            releaseVoiceRecognizer(cancel = true)
+            setVoiceState(MayaPose.IDLE, "Microphone permission is unavailable.")
+            showError("Microphone access is needed for voice input.")
+        }
+    }
+
+    private fun voiceRecognitionIntent() = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to Maya")
+        putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+        putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
+        when (preferences.speechLanguage) {
+            "hi-IN" -> putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
+            "en-IN" -> putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
+            "hinglish" -> {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
+                putExtra("android.speech.extra.LANGUAGE_SWITCH_ALLOWED", true)
+            }
+            else -> {
+                if (Build.VERSION.SDK_INT >= 34) {
+                    putExtra("android.speech.extra.LANGUAGE_DETECTION_ALLOWED", true)
+                    putExtra("android.speech.extra.LANGUAGE_SWITCH_ALLOWED", true)
+                }
+            }
+        }
+    }
+
+    private fun startSystemVoiceFallback() {
+        if (voiceDialog?.isShowing != true) return
+        releaseVoiceRecognizer(cancel = true)
+        setVoiceState(MayaPose.LISTENING, "Opening Android speech recognition…")
+        try {
+            startActivityForResult(voiceRecognitionIntent(), REQUEST_SPEECH)
         } catch (_: ActivityNotFoundException) {
+            setVoiceState(MayaPose.IDLE, "No speech recognition service is available.")
             showError("No speech recognition service is available.")
         }
+    }
+
+    private fun handleVoiceTranscript(transcript: String?) {
+        if (transcript.isNullOrBlank()) {
+            setVoiceState(MayaPose.IDLE, "No speech detected. Tap the microphone to try again.")
+            return
+        }
+        input.setText(transcript)
+        setVoiceState(MayaPose.THINKING, "Maya is thinking…")
+        sendMessage()
+    }
+
+    private fun releaseVoiceRecognizer(cancel: Boolean) {
+        val recognizer = voiceRecognizer ?: return
+        voiceRecognizer = null
+        if (cancel) recognizer.cancel()
+        recognizer.destroy()
+    }
+
+    private fun onVoiceScreenDismissed() {
+        releaseVoiceRecognizer(cancel = true)
+        voiceDialog = null
+        voiceAvatar = null
+        voiceStatus = null
+        if (::mayaAvatar.isInitialized) mayaAvatar.visibility = View.VISIBLE
+        val stillSpeaking = ::tts.isInitialized && tts.isSpeaking
+        setVoiceState(
+            if (stillSpeaking) MayaPose.SPEAKING else MayaPose.IDLE,
+            if (stillSpeaking) "Maya is speaking." else "Voice screen closed."
+        )
     }
 
     private fun captureImage() {
@@ -1148,6 +1374,27 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
 
     override fun onInit(status: Int) {
         ttsReady = status == TextToSpeech.SUCCESS
+        if (ttsReady) {
+            tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) {
+                    mainHandler.post {
+                        setVoiceState(MayaPose.SPEAKING, "Maya is speaking.")
+                    }
+                }
+
+                override fun onDone(utteranceId: String?) {
+                    mainHandler.post {
+                        setVoiceState(MayaPose.HAPPY, "Maya is ready for another request.")
+                    }
+                }
+
+                override fun onError(utteranceId: String?) {
+                    mainHandler.post {
+                        setVoiceState(MayaPose.IDLE, "Maya’s voice reply could not finish.")
+                    }
+                }
+            })
+        }
     }
 
     @Deprecated("Uses platform intents for API 23 compatibility")
@@ -1187,6 +1434,9 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
             return
         }
         if (resultCode != RESULT_OK || data == null) {
+            if (requestCode == REQUEST_SPEECH) {
+                setVoiceState(MayaPose.IDLE, "No speech detected. Tap the microphone to try again.")
+            }
             if (requestCode == REQUEST_EXPORT || requestCode == REQUEST_IMPORT) {
                 backupPassphrase?.fill('\u0000')
                 backupPassphrase = null
@@ -1194,8 +1444,9 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
             return
         }
         when (requestCode) {
-            REQUEST_SPEECH -> data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-                ?.firstOrNull()?.let { input.setText(it); sendMessage() }
+            REQUEST_SPEECH -> if (voiceDialog?.isShowing == true) {
+                handleVoiceTranscript(data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull())
+            }
             REQUEST_IMAGE -> data.data?.let(::readImage)
             REQUEST_EXPORT, REQUEST_IMPORT -> handleBackup(requestCode, data.data)
         }
@@ -1260,6 +1511,9 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     override fun onDestroy() {
+        voiceDialog?.dismiss()
+        releaseVoiceRecognizer(cancel = true)
+        mainHandler.removeCallbacksAndMessages(null)
         if (::tts.isInitialized) tts.shutdown()
         io.shutdown()
         super.onDestroy()
@@ -1285,5 +1539,6 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
         private const val REQUEST_IMPORT = 25
         private const val REQUEST_INSTALL_PERMISSION = 26
         private const val REQUEST_INSTALL = 27
+        private const val WELCOME_POSE_DURATION_MS = 1_800L
     }
 }
