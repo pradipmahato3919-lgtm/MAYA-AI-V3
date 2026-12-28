@@ -1,16 +1,26 @@
-# MAYA AI V3
+# MAYA AI 3
 
-## Assistant foundation
+MAYA AI 3 is a native Android personal assistant with a purple-blue interface and a custom-drawn, always-visible avatar. It targets Android 14+ behavior, compiles against SDK 35, supports Android 6.0+ (API 23), and uses Java 17.
 
-- The existing Compose dashboard and abstract avatar placeholder are preserved. No permanent character art is bundled.
-- Offline mode uses deterministic local Hindi/English replies; it is not a generative model.
-- Gemini, OpenAI ChatGPT, DeepSeek, and Groq can be selected and configured in Settings with a model, API key, and optional custom HTTPS endpoint. Gemini uses `x-goog-api-key`; the other providers use Bearer authentication and their OpenAI-compatible chat-completions format.
-- API keys are encrypted with AES-GCM using an Android Keystore key. Keys are not included in source, logs, request URLs, or repository configuration. Custom endpoints must use HTTPS and cannot include URL credentials, query strings, or fragments; redirects are blocked.
-- Provider requests run asynchronously, have connection/read and payload limits, and display sanitized errors. A provider is only reported as responding after a successful HTTP response with parsed response text. Configure credentials only for endpoints you trust; remote chat content is sent to the selected provider.
-- Conversation history is stored locally, encrypted with a separate Android Keystore key, and limited to the latest 100 messages. Clear saved history from Settings. Android backup and cleartext network traffic are disabled.
-- Native Android voice input and output are available when enabled in Settings. Speech recognition starts only after the user taps Listen, sees the microphone disclosure, and grants permission; the installed Android recognition service may process audio online. MAYA does not store raw audio. Recognized text is saved with encrypted conversation memory and may be sent to the configured AI provider. Text chat remains available if speech services fail.
-- Android TextToSpeech uses on-device voices only, preferring an installed Hindi voice whose name identifies it as female when available. Voice gender and naturalness depend on the voices installed on the device; without a local voice, text remains available and MAYA does not fall back to a network voice. Voice ON/OFF is stored locally. Speech uses transient audio focus and is stopped when the app is paused.
-- Hey Maya wake-word detection is not implemented. There is no foreground microphone service, automatic listening, or wake-word detection in this build. The future service contract requires explicit opt-in, a visible notification, permission-revocation handling, and an on-device low-power detector before it can be implemented.
-- Camera capture, web search, and phone actions remain integration contracts only. Phone actions must require explicit user confirmation before any implementation executes.
+## Features
 
-The existing Android Gradle Plugin, Kotlin, Compose, SDK, and Java 17 configuration is unchanged. Build with Gradle 8.13 and JDK 17. Use `:app:compileDebugKotlin` for a source check without assembling an APK.
+- Hindi, English, and Hinglish chat, with a small deterministic offline assistant.
+- Optional Gemini, OpenAI, DeepSeek, and Groq chat and vision APIs. Configure a provider, model, and key in Settings; no key is bundled. Keys and opted-in chat history are encrypted with AES-GCM and an Android Keystore key.
+- Explicit, opt-in local conversation memory, capped at 100 messages.
+- Image attachment from the camera app or photo picker. Images are sent to the configured provider only when a message is sent; offline mode does not interpret images.
+- User-triggered speech recognition with runtime microphone permission, plus on-device Android text-to-speech when a local voice is installed (preferring a Hindi voice identified as female when available).
+- Confirmation before supported app-launch and alarm intents.
+- Encrypted passphrase-protected history export/import. The Android document picker can save or open the file from a user-selected cloud drive; MAYA does not operate its own cloud-sync server.
+- In-app GitHub release checking and a link to the release page. Installation is user-confirmed through Android; the app does not silently install updates.
+
+Provider requests use HTTPS, reject redirects, and show connection errors without exposing API keys. A provider receives the chat content and any attached image. Android system speech recognition may process audio according to the installed recognition service's own privacy policy. Android app-data backup is disabled because Keystore-encrypted local data is device-bound.
+
+## Build
+
+Use JDK 17, Gradle 8.9, and Android SDK Platform 35:
+
+```sh
+gradle --no-daemon :app:assembleDebug
+```
+
+GitHub Actions runs the same debug APK build and publishes `app-debug.apk` as a workflow artifact.
