@@ -46,6 +46,7 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
     private lateinit var messages: LinearLayout
     private lateinit var scroll: ScrollView
     private lateinit var input: EditText
+    private lateinit var greetingTitle: TextView
     private lateinit var connectionStatus: TextView
     private lateinit var companionTitle: TextView
     private lateinit var companionSubtitle: TextView
@@ -83,6 +84,8 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
         setIntent(intent)
         handleWakeCommand(intent)
     }
+
+    private fun userName(): String = MayaUserPrefs.getUserAddress(this)
 
     private fun handleWakeCommand(intent: Intent?) {
         val wakeIntent = intent ?: return
@@ -136,7 +139,8 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), 0, dp(8), 0)
         }
-        labels.addView(label("Hello, Pradip ✨", 12f, MayaColors.silver, true))
+        greetingTitle = label("Hello, ${userName()} ✨", 12f, MayaColors.silver, true)
+        labels.addView(greetingTitle)
         companionTitle = label(activeCompanion.name, 20f, MayaColors.accent, true)
         labels.addView(companionTitle)
         companionSubtitle = label(activeCompanion.role, 12f, MayaColors.muted)
@@ -259,6 +263,7 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
         (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
             .hideSoftInputFromWindow(input.windowToken, 0)
 
+        val currentName = userName()
         val image = if (featureEnabled(MayaFeature.VISION)) attachedImage else null
         if (attachedImage != null && image == null) toast("Vision is disabled in Settings; the attached image was not sent.")
         if (image != null) addMessage("Image attached", fromMaya = false)
@@ -275,18 +280,18 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
         val rememberRequest = REMEMBER_PATTERN.find(text)
         if (rememberRequest != null) {
             if (!preferences.personalMemoryEnabled) {
-                reply("Personal memory is turned off. Enable it in Settings before asking me to save a detail, Pradip.")
+                reply("Personal memory is turned off. Enable it in Settings before asking me to save a detail, $currentName.")
                 return
             }
             val detail = rememberRequest.groupValues.drop(1).firstOrNull { it.isNotBlank() }?.trim().orEmpty()
             darkDialog()
                 .setTitle("Save this memory?")
                 .setMessage("Maya will keep this detail encrypted on this device and use it as context in future chats:\n\n$detail")
-                .setNegativeButton("Don't save") { _, _ -> reply("I won’t save that detail, Pradip. 💜") }
+                .setNegativeButton("Don't save") { _, _ -> reply("I won’t save that detail, $currentName. 💜") }
                 .setPositiveButton("Save") { _, _ ->
                     try {
                         preferences.saveMemory(detail)
-                        reply("I’ve saved that for you, Pradip. You can review or delete it in Settings → Manage personal memories.")
+                        reply("I’ve saved that for you, $currentName. You can review or delete it in Settings → Manage personal memories.")
                     } catch (exception: Exception) {
                         showError(exception.message ?: "Could not save that memory.")
                     }
@@ -302,8 +307,8 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
                 return
             }
             reply(
-                if (!preferences.personalMemoryEnabled) "Personal memory is off, Pradip. I’m not using saved personal details."
-                else if (savedMemories.isEmpty()) "I don’t have any saved personal details yet, Pradip."
+                if (!preferences.personalMemoryEnabled) "Personal memory is off, $currentName. I’m not using saved personal details."
+                else if (savedMemories.isEmpty()) "I don’t have any saved personal details yet, $currentName."
                 else "Here’s what you asked me to remember:\n" + savedMemories.joinToString("\n") { "• ${it.text}" }
             )
             return
@@ -311,7 +316,7 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
         val action = MayaActions.resolve(this, text)
         if (action != null) {
             if (!featureEnabled(MayaFeature.PHONE_ACTIONS)) {
-                reply("App launching and reminders are disabled in Settings, Pradip.")
+                reply("App launching and reminders are disabled in Settings, $currentName.")
             } else {
                 darkDialog()
                     .setTitle(action.title)
@@ -331,7 +336,7 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
         if (config == null) {
             reply(
                 if (image != null) {
-                    "I can’t analyze images while offline, Pradip. Enable an AI provider in Settings and try again."
+                    "I can’t analyze images while offline, $currentName. Enable an AI provider in Settings and try again."
                 } else {
                     OfflineAssistant.reply(text)
                 }
@@ -345,7 +350,7 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
             showError(exception.message ?: "Could not read saved memories.")
             return
         }
-        AiProviderClient.send(config, context, text, image, approvedMemories) { result ->
+        AiProviderClient.send(config, context, text, image, approvedMemories, userAddress = currentName) { result ->
             mainHandler.post {
                 result.fold(
                     onSuccess = ::reply,
@@ -379,7 +384,11 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     private fun addMessage(text: String, fromMaya: Boolean) {
-        val speaker = if (fromMaya) activeCompanion.name.uppercase(Locale.getDefault()) else "PRADIP"
+        val speaker = if (fromMaya) {
+            activeCompanion.name.uppercase(Locale.getDefault())
+        } else {
+            userName().uppercase(Locale.getDefault())
+        }
         val bubble = TextView(this).apply {
             this.text = "$speaker  ·  $text"
             textSize = 14.5f
@@ -404,7 +413,7 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
         try {
             preferences.history().forEach { addMessage(it.text, it.role == "assistant") }
             if (messages.childCount == 0) {
-                addMessage("Hello Pradip! 💜 I’m ${activeCompanion.name}, ready whenever you need me. Chat in Hindi, English, or Hinglish.", true)
+                addMessage("Hello ${userName()}! 💜 I’m ${activeCompanion.name}, ready whenever you need me. Chat in Hindi, English, or Hinglish.", true)
             }
         } catch (exception: Exception) {
             showError(exception.message ?: "Could not restore saved conversations.")
@@ -423,6 +432,24 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
             featureToggles[feature] = checkbox
             content.addView(checkbox)
         }
+
+        // User Address / Nickname Field
+        content.addView(label("Maya tumhe kya bulaye? (e.g. Boss, Sir, Pradip)", 14f, MayaColors.accent, true))
+        val userAddressInput = EditText(this).apply {
+            hint = "Boss / Sir / Apna naam"
+            setTextColor(Color.WHITE)
+            setHintTextColor(MayaColors.muted)
+            setSingleLine(true)
+            setText(MayaUserPrefs.getUserAddress(this@MayaActivity))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = roundedBorder(MayaColors.surface, MayaColors.neonGlow, dp(10), dp(1))
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply {
+                topMargin = dp(4)
+                bottomMargin = dp(12)
+            }
+        }
+        content.addView(userAddressInput)
+
         val provider = Spinner(this).apply {
             adapter = ArrayAdapter(
                 this@MayaActivity,
@@ -505,7 +532,7 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
                 .setPositiveButton("Delete") { _, _ ->
                     preferences.clearHistory()
                     messages.removeAllViews()
-                    addMessage("Your saved conversation has been cleared, Pradip.", true)
+                    addMessage("Your saved conversation has been cleared, ${userName()}.", true)
                 }.show()
         })
 
@@ -518,6 +545,8 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
             .setView(scrollableContent)
             .setNegativeButton("Close", null)
             .setPositiveButton("Save") { _, _ ->
+                MayaUserPrefs.saveUserAddress(this, userAddressInput.text.toString())
+                greetingTitle.text = "Hello, ${userName()} ✨"
                 preferences.provider = ProviderDefaults.providers[provider.selectedItemPosition]
                 preferences.offline = offlineToggle.isChecked
                 if (preferences.remember && !historyToggle.isChecked) preferences.clearHistory()
@@ -534,6 +563,7 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
                 if (wantsWakeWord && !wakeWordEnabled) beginWakeWordSetup()
                 else if (!wantsWakeWord && wakeWordEnabled) stopWakeWordService()
                 connectionStatus.text = if (preferences.offline) "Offline mode · ready" else "Ready · ${preferences.provider}"
+                toast("Settings saved! Ab Maya tumhe '${userName()}' bulayegi.")
             }
             .show()
     }
@@ -698,11 +728,12 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
             showError(exception.message ?: "Could not read saved chat history.")
             return
         }
+        val currentName = userName().uppercase(Locale.getDefault())
         val content = if (history.isEmpty()) {
             "No saved chat history. Turn on “Save chat history on this device” in Settings to keep future conversations."
         } else {
             history.joinToString("\n\n") {
-                "${if (it.role == "assistant") "MAYA" else "PRADIP"}: ${it.text}"
+                "${if (it.role == "assistant") "MAYA" else currentName}: ${it.text}"
             }
         }
         darkDialog()
@@ -823,7 +854,7 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
             return
         }
         connectionStatus.text = "Testing $name…"
-        AiProviderClient.send(config, emptyList(), "Reply only: connection successful", null) { result ->
+        AiProviderClient.send(config, emptyList(), "Reply only: connection successful", null, userAddress = userName()) { result ->
             mainHandler.post {
                 result.fold(
                     { toast("$name connection succeeded."); connectionStatus.text = "Connected · $name" },
