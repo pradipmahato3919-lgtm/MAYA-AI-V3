@@ -46,19 +46,4 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
     private lateinit var messages: LinearLayout
     private lateinit var scroll: ScrollView
     private lateinit var input: EditText
-    private lateinit var greetingTitle: TextView
-    private lateinit var connectionStatus: TextView
-    private lateinit var companionTitle: TextView
-    private lateinit var companionSubtitle: TextView
-    private lateinit var switcherRow: LinearLayout
-    private lateinit var tts: TextToSpeech
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private val io = Executors.newSingleThreadExecutor()
-    private var ttsReady = false
-    private var attachedImage: String? = null
-    private var pendingUpdate: File? = null
-    private var captureImageFile: File? = null
-    private var memoryDialog: AlertDialog? = null
-
-    private data class CompanionProfile(val name: String, val role: String)
-    
+    private
