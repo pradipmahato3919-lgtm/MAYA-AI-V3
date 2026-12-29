@@ -1,4 +1,4 @@
-package com.maya.ai // ⚠️ Ise apni MayaActivity.kt ki package line se match kar lena
+package com.maya.ai
 
 import android.content.Context
 
