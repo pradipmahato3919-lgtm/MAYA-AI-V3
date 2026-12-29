@@ -28,6 +28,7 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
     private lateinit var messages: LinearLayout
     private lateinit var scroll: ScrollView
     private lateinit var input: EditText
+    private lateinit var header: LinearLayout
     private lateinit var greetingTitle: TextView
     private lateinit var companionTitle: TextView
     private lateinit var statusText: TextView
@@ -55,6 +56,7 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     private fun buildScreen() {
+        val currentCompanion = MayaCompanions.byName(activeName)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(14), dp(16), dp(12))
@@ -65,10 +67,10 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
         }
 
         // Top Header
-        val header = LinearLayout(this).apply {
+        header = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = roundedBorder(MayaColors.surface, MayaColors.neonGlow, dp(22))
+            background = roundedBorder(MayaColors.surface, currentCompanion.glowColor, dp(22))
         }
         header.addView(MayaAvatarView(this), LinearLayout.LayoutParams(dp(56), dp(56)))
         val labels = LinearLayout(this).apply {
@@ -76,9 +78,9 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
             setPadding(dp(12), 0, dp(8), 0)
         }
         greetingTitle = label("Hello, ${userName()} ✨", 12f, MayaColors.silver, true)
-        companionTitle = label(activeName, 19f, MayaColors.accent, true)
+        companionTitle = label(currentCompanion.name, 19f, currentCompanion.glowColor, true)
         statusText = label(
-            if (preferences.offline) "Offline mode" else "Ready · ${preferences.provider}",
+            if (preferences.offline) "Offline mode" else currentCompanion.tagline,
             11f,
             MayaColors.success
         )
@@ -89,14 +91,17 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
         header.addView(iconButton("⚙") { showSettings() })
         root.addView(header)
 
-        // Companion Switcher
+        // Companion Switcher (5 Girls with colors, tagline & voice)
         val row = LinearLayout(this).apply { setPadding(0, dp(8), 0, dp(4)) }
-        listOf("MAYA AI 3", "Sakura", "Aria", "Rin", "Kira").forEach { name ->
-            row.addView(pillButton(name) {
-                activeName = name
-                companionTitle.text = name
-                input.hint = "Message $name…"
-                toast("$name active 💜")
+        MayaCompanions.all.forEach { companion ->
+            row.addView(pillButton(companion.name) {
+                activeName = companion.name
+                companionTitle.text = companion.name
+                companionTitle.setTextColor(companion.glowColor)
+                header.background = roundedBorder(MayaColors.surface, companion.glowColor, dp(22))
+                statusText.text = if (preferences.offline) "Offline mode" else companion.tagline
+                input.hint = "Message ${companion.name}…"
+                toast("${companion.name} active 💜")
             })
         }
         root.addView(HorizontalScrollView(this).apply {
@@ -188,9 +193,10 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     private fun reply(text: String) {
+        val companion = MayaCompanions.byName(activeName)
         addMessage(text, true)
         if (preferences.remember) preferences.append(ChatMessage("assistant", text))
-        statusText.text = if (preferences.offline) "Offline mode" else "Ready · ${preferences.provider}"
+        statusText.text = if (preferences.offline) "Offline mode" else companion.tagline
         if (preferences.voiceEnabled && ttsReady) {
             val locale = if (text.any { it in '\u0900'..'\u097F' }) Locale("hi", "IN") else Locale.US
             val voice = tts.voices.orEmpty().firstOrNull {
@@ -198,6 +204,8 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
             }
             if (voice != null) {
                 tts.voice = voice
+                tts.setPitch(companion.pitch)
+                tts.setSpeechRate(companion.speed)
                 tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "maya")
             }
         }
@@ -212,7 +220,7 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
             setPadding(dp(14), dp(10), dp(14), dp(10))
             background = roundedBorder(
                 if (fromMaya) MayaColors.mayaBubble else MayaColors.userBubble,
-                MayaColors.accent,
+                if (fromMaya) MayaCompanions.byName(activeName).glowColor else MayaColors.accent,
                 dp(16)
             )
         }
@@ -282,7 +290,7 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
                 preferences.provider = ProviderDefaults.providers[provider.selectedItemPosition]
                 preferences.offline = offlineCheck.isChecked
                 preferences.voiceEnabled = voiceCheck.isChecked
-                statusText.text = if (preferences.offline) "Offline mode" else "Ready · ${preferences.provider}"
+                statusText.text = if (preferences.offline) "Offline mode" else MayaCompanions.byName(activeName).tagline
                 toast("Saved! Ab Maya tumhe '${userName()}' bulayegi.")
             }.show()
     }
