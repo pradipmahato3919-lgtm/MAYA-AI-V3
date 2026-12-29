@@ -44,7 +44,15 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
         restoreHistory()
     }
 
-    private fun userName(): String = MayaUserPrefs.getUserAddress(this)
+    private fun userName(): String =
+        getSharedPreferences("maya_user", Context.MODE_PRIVATE).getString("name", "Dost") ?: "Dost"
+
+    private fun saveUserName(name: String) {
+        getSharedPreferences("maya_user", Context.MODE_PRIVATE)
+            .edit()
+            .putString("name", name.trim().ifEmpty { "Dost" })
+            .apply()
+    }
 
     private fun buildScreen() {
         val root = LinearLayout(this).apply {
@@ -69,7 +77,11 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
         }
         greetingTitle = label("Hello, ${userName()} ✨", 12f, MayaColors.silver, true)
         companionTitle = label(activeName, 19f, MayaColors.accent, true)
-        statusText = label(if (preferences.offline) "Offline mode" else "Ready · ${preferences.provider}", 11f, MayaColors.success)
+        statusText = label(
+            if (preferences.offline) "Offline mode" else "Ready · ${preferences.provider}",
+            11f,
+            MayaColors.success
+        )
         labels.addView(greetingTitle)
         labels.addView(companionTitle)
         labels.addView(statusText)
@@ -87,19 +99,31 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
                 toast("$name active 💜")
             })
         }
-        root.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(row) })
+        root.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(row)
+        })
 
         // Chat Area
         scroll = ScrollView(this).apply { isFillViewport = true }
-        messages = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(8), 0, dp(8)) }
+        messages = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(8), 0, dp(8))
+        }
         scroll.addView(messages)
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
 
         // Quick Tools
         val tools = LinearLayout(this).apply { setPadding(0, dp(6), 0, dp(6)) }
         tools.addView(pillButton("🎙 Tap to Talk", true) { startVoiceInput() })
-        tools.addView(pillButton("🌙 Good Night") { input.setText("Good night, $activeName"); sendMessage() })
-        root.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(tools) })
+        tools.addView(pillButton("🌙 Good Night") {
+            input.setText("Good night, $activeName")
+            sendMessage()
+        })
+        root.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(tools)
+        })
 
         // Composer
         val composer = LinearLayout(this).apply {
@@ -113,7 +137,12 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.TRANSPARENT)
             imeOptions = EditorInfo.IME_ACTION_SEND
-            setOnEditorActionListener { _, id, _ -> if (id == EditorInfo.IME_ACTION_SEND) { sendMessage(); true } else false }
+            setOnEditorActionListener { _, id, _ ->
+                if (id == EditorInfo.IME_ACTION_SEND) {
+                    sendMessage()
+                    true
+                } else false
+            }
         }
         composer.addView(input, LinearLayout.LayoutParams(0, -2, 1f))
         composer.addView(iconButton("➤") { sendMessage() })
@@ -125,22 +154,34 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
         val text = input.text.toString().trim()
         if (text.isEmpty()) return
         input.text.clear()
-        (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(input.windowToken, 0)
+        (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
+            .hideSoftInputFromWindow(input.windowToken, 0)
 
         val currentName = userName()
         addMessage(text, false)
         val context = preferences.history()
         if (preferences.remember) preferences.append(ChatMessage("user", text))
 
-        val config = try { preferences.config() } catch (e: Exception) { showError(e.message ?: "Settings error"); return }
-        if (config == null) { reply(OfflineAssistant.reply(text)); return }
+        val config = try {
+            preferences.config()
+        } catch (e: Exception) {
+            showError(e.message ?: "Settings error")
+            return
+        }
+        if (config == null) {
+            reply(OfflineAssistant.reply(text))
+            return
+        }
 
         statusText.text = "Connecting to ${config.provider}…"
         AiProviderClient.send(config, context, text, null, emptyList(), userAddress = currentName) { result ->
             mainHandler.post {
                 result.fold(
                     onSuccess = ::reply,
-                    onFailure = { statusText.text = "Error"; showError("${config.provider}:${it.message}") }
+                    onFailure = {
+                        statusText.text = "Error"
+                        showError("${config.provider}: ${it.message}")
+                    }
                 )
             }
         }
@@ -152,8 +193,13 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
         statusText.text = if (preferences.offline) "Offline mode" else "Ready · ${preferences.provider}"
         if (preferences.voiceEnabled && ttsReady) {
             val locale = if (text.any { it in '\u0900'..'\u097F' }) Locale("hi", "IN") else Locale.US
-            val voice = tts.voices.orEmpty().firstOrNull { !it.isNetworkConnectionRequired && it.locale.language == locale.language }
-            if (voice != null) { tts.voice = voice; tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "maya") }
+            val voice = tts.voices.orEmpty().firstOrNull {
+                !it.isNetworkConnectionRequired && it.locale.language == locale.language
+            }
+            if (voice != null) {
+                tts.voice = voice
+                tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "maya")
+            }
         }
     }
 
@@ -164,7 +210,11 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
             textSize = 14.5f
             setTextColor(if (fromMaya) MayaColors.text else Color.WHITE)
             setPadding(dp(14), dp(10), dp(14), dp(10))
-            background = roundedBorder(if (fromMaya) MayaColors.mayaBubble else MayaColors.userBubble, MayaColors.accent, dp(16))
+            background = roundedBorder(
+                if (fromMaya) MayaColors.mayaBubble else MayaColors.userBubble,
+                MayaColors.accent,
+                dp(16)
+            )
         }
         messages.addView(LinearLayout(this).apply {
             gravity = if (fromMaya) Gravity.START else Gravity.END
@@ -176,14 +226,172 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
 
     private fun restoreHistory() {
         preferences.history().forEach { addMessage(it.text, it.role == "assistant") }
-        if (messages.childCount == 0) addMessage("Hello ${userName()}! 💜 Main $activeName hoon.", true)
+        if (messages.childCount == 0) {
+            addMessage("Hello ${userName()}! 💜 Main $activeName hoon.", true)
+        }
     }
 
     private fun showSettings() {
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(10), dp(16), dp(10)) }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+        }
         box.addView(label("Maya tumhe kya bulaye?", 14f, MayaColors.accent, true))
-        val nameInput = EditText(this).apply { setText(userName()); setTextColor(Color.WHITE); setSingleLine(true) }
+        val nameInput = EditText(this).apply {
+            setText(userName())
+            setTextColor(Color.WHITE)
+            setSingleLine(true)
+        }
         box.addView(nameInput)
 
         val provider = Spinner(this).apply {
-            adapter = ArrayAdapter(this@MayaActivity, android.R.
+            adapter = ArrayAdapter(
+                this@MayaActivity,
+                android.R.layout.simple_spinner_dropdown_item,
+                ProviderDefaults.providers
+            )
+            setSelection(ProviderDefaults.providers.indexOf(preferences.provider).coerceAtLeast(0))
+        }
+        box.addView(label("AI Provider", 14f, MayaColors.accent, true))
+        box.addView(provider)
+        val offlineCheck = CheckBox(this).apply {
+            text = "Offline mode"
+            setTextColor(Color.WHITE)
+            isChecked = preferences.offline
+        }
+        val voiceCheck = CheckBox(this).apply {
+            text = "Speak replies (TTS)"
+            setTextColor(Color.WHITE)
+            isChecked = preferences.voiceEnabled
+        }
+        box.addView(offlineCheck)
+        box.addView(voiceCheck)
+
+        box.addView(Button(this).apply {
+            text = "API Key & Model Setup"
+            setOnClickListener { showProviderSetup(ProviderDefaults.providers[provider.selectedItemPosition]) }
+        })
+
+        AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+            .setTitle("Maya Settings")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setNegativeButton("Close", null)
+            .setPositiveButton("Save") { _, _ ->
+                saveUserName(nameInput.text.toString())
+                greetingTitle.text = "Hello, ${userName()} ✨"
+                preferences.provider = ProviderDefaults.providers[provider.selectedItemPosition]
+                preferences.offline = offlineCheck.isChecked
+                preferences.voiceEnabled = voiceCheck.isChecked
+                statusText.text = if (preferences.offline) "Offline mode" else "Ready · ${preferences.provider}"
+                toast("Saved! Ab Maya tumhe '${userName()}' bulayegi.")
+            }.show()
+    }
+
+    private fun showProviderSetup(name: String) {
+        val model = EditText(this).apply {
+            hint = "Model"
+            setText(preferences.model(name))
+            setTextColor(Color.WHITE)
+        }
+        val key = EditText(this).apply {
+            hint = "API Key"
+            setText(preferences.apiKey(name))
+            setTextColor(Color.WHITE)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), 0, dp(16), 0)
+            addView(model)
+            addView(key)
+        }
+        AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+            .setTitle("$name Setup")
+            .setView(form)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Save") { _, _ ->
+                preferences.saveProvider(name, model.text.toString().trim(), key.text.toString().trim(), "")
+                toast("$name saved!")
+            }.show()
+    }
+
+    private fun startVoiceInput() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 20)
+            return
+        }
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
+        }
+        try {
+            startActivityForResult(intent, 21)
+        } catch (_: ActivityNotFoundException) {
+            showError("Speech recognition unavailable")
+        }
+    }
+
+    override fun onInit(status: Int) {
+        ttsReady = status == TextToSpeech.SUCCESS
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 21 && resultCode == RESULT_OK) {
+            data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let {
+                input.setText(it)
+                sendMessage()
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        if (::tts.isInitialized) tts.shutdown()
+        super.onDestroy()
+    }
+
+    private fun label(text: String, size: Float, color: Int, bold: Boolean = false) = TextView(this).apply {
+        this.text = text
+        textSize = size
+        setTextColor(color)
+        if (bold) setTypeface(typeface, Typeface.BOLD)
+    }
+
+    private fun iconButton(text: String, action: () -> Unit) = TextView(this).apply {
+        this.text = text
+        textSize = 18f
+        gravity = Gravity.CENTER
+        setTextColor(MayaColors.accent)
+        background = roundedBorder(MayaColors.surface, MayaColors.neonGlow, dp(16))
+        setOnClickListener { action() }
+        layoutParams = LinearLayout.LayoutParams(dp(42), dp(42)).apply { marginStart = dp(6) }
+    }
+
+    private fun pillButton(text: String, highlight: Boolean = false, action: () -> Unit) = TextView(this).apply {
+        this.text = text
+        textSize = 12f
+        setTextColor(if (highlight) Color.WHITE else MayaColors.silver)
+        background = roundedBorder(
+            if (highlight) MayaColors.userBubble else MayaColors.surface,
+            MayaColors.neonGlow,
+            dp(16)
+        )
+        setPadding(dp(12), dp(8), dp(12), dp(8))
+        setOnClickListener { action() }
+        layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) }
+    }
+
+    private fun roundedBorder(fill: Int, stroke: Int, radius: Int) = GradientDrawable().apply {
+        setColor(fill)
+        cornerRadius = radius.toFloat()
+        setStroke(dp(1), stroke)
+    }
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun toast(m: String) = Toast.makeText(this, m, Toast.LENGTH_SHORT).show()
+    private fun showError(m: String) = AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
+        .setTitle("MAYA")
+        .setMessage(m)
+        .setPositiveButton("OK", null)
+        .show()
+}
