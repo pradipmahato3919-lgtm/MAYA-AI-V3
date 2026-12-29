@@ -59,7 +59,10 @@ internal object AiProviderClient {
                 ?.use { readBounded(it) }
                 ?: throw IllegalStateException("Provider returned an empty response.")
             if (code !in 200..299) {
-                throw IllegalStateException("Provider returned HTTP $code. Check the API key, model, and provider quota.")
+                val detail = runCatching {
+                    JSONObject(response).optJSONObject("error")?.optString("message")
+                }.getOrNull()?.takeIf { it.isNotBlank() } ?: response.take(200)
+                throw IllegalStateException("Provider returned HTTP $code: $detail")
             }
             return parseResponse(config.provider, response)
         } finally {
