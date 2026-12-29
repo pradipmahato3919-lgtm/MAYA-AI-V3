@@ -5,6 +5,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.ClipData
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -13,11 +14,10 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
-import android.os.Bundle
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
 import android.text.InputType
@@ -26,7 +26,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
-import android.content.Context
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
@@ -48,6 +47,9 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
     private lateinit var scroll: ScrollView
     private lateinit var input: EditText
     private lateinit var connectionStatus: TextView
+    private lateinit var companionTitle: TextView
+    private lateinit var companionSubtitle: TextView
+    private lateinit var switcherRow: LinearLayout
     private lateinit var tts: TextToSpeech
     private val mainHandler = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
@@ -56,6 +58,16 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
     private var pendingUpdate: File? = null
     private var captureImageFile: File? = null
     private var memoryDialog: AlertDialog? = null
+
+    private data class Companion(val name: String, val role: String)
+    private val companions = listOf(
+        Companion("MAYA AI 3", "Signature AI companion · Ready"),
+        Companion("Sakura", "Warm & caring companion"),
+        Companion("Aria", "Smart & calm assistant"),
+        Companion("Rin", "Energetic & cheerful friend"),
+        Companion("Kira", "Night & chill companion")
+    )
+    private var activeCompanion = companions.first()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -106,62 +118,96 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
     private fun buildScreen() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(16), dp(18), dp(12))
+            setPadding(dp(16), dp(14), dp(16), dp(12))
             background = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
-                intArrayOf(MayaColors.background, 0xFF17123F.toInt())
+                intArrayOf(MayaColors.background, 0xFF1A103D.toInt(), 0xFF0E0924.toInt())
             )
         }
-        val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        header.addView(MayaAvatarView(this), LinearLayout.LayoutParams(dp(72), dp(72)))
+
+        // Top Header Card with Neon Glow Border
+        val header = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = roundedBorder(MayaColors.surface, MayaColors.neonGlow, dp(22), dp(1))
+        }
+        header.addView(MayaAvatarView(this), LinearLayout.LayoutParams(dp(64), dp(64)))
         val labels = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), 0, 0, 0)
+            setPadding(dp(12), 0, dp(8), 0)
         }
-        labels.addView(label("MAYA AI 3", 23f, MayaColors.accent, true))
-        labels.addView(label("Your personal AI companion", 13f, MayaColors.muted))
-        connectionStatus = label("Offline mode · ready to chat", 12f, MayaColors.success)
+        labels.addView(label("Hello, Pradip ✨", 12f, MayaColors.silver, true))
+        companionTitle = label(activeCompanion.name, 20f, MayaColors.accent, true)
+        labels.addView(companionTitle)
+        companionSubtitle = label(activeCompanion.role, 12f, MayaColors.muted)
+        labels.addView(companionSubtitle)
+        connectionStatus = label(
+            if (preferences.offline) "Offline mode · ready" else "Ready · ${preferences.provider}",
+            11f,
+            MayaColors.success
+        )
         labels.addView(connectionStatus)
         header.addView(labels, LinearLayout.LayoutParams(0, -2, 1f))
-        header.addView(button("⚙", "Settings") { showSettings() })
+        header.addView(iconButton("⚙", "Settings") { showSettings() })
         root.addView(header)
 
+        // Companion Switcher Row
+        switcherRow = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(10), 0, dp(4))
+        }
+        renderCompanionSwitcher()
+        root.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(switcherRow)
+        })
+
+        // Chat Messages Area
         scroll = ScrollView(this).apply { isFillViewport = true }
         messages = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(12), 0, dp(12))
+            setPadding(0, dp(8), 0, dp(8))
         }
         scroll.addView(messages)
         root.addView(
             scroll,
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply {
-                topMargin = dp(8)
+                topMargin = dp(4)
             }
         )
 
-        val tools = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        tools.addView(button("📷", "Camera") { captureImage() })
-        tools.addView(button("🖼", "Choose photo") { chooseImage() })
-        tools.addView(button("🎙", "Voice input") { startVoiceInput() })
-        tools.addView(button("⏰", "Set reminder") { showAlarmDialog() })
-        tools.addView(button("▦", "Open app") { showAppPicker() })
+        // Quick Action Pills (Photo AI, Tap to Talk, Care, Good Night, Apps)
+        val tools = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(6), 0, dp(8))
+        }
+        tools.addView(pillButton("🎙 Tap to Talk", highlight = true) { startVoiceInput() })
+        tools.addView(pillButton("📷 Photo AI") { chooseImage() })
+        tools.addView(pillButton("📸 Camera") { captureImage() })
+        tools.addView(pillButton("⏰ Care") { showAlarmDialog() })
+        tools.addView(pillButton("🌙 Good Night") {
+            input.setText("Good night, ${activeCompanion.name}")
+            sendMessage()
+        })
+        tools.addView(pillButton("▦ Apps") { showAppPicker() })
         root.addView(HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             addView(tools)
         })
 
+        // Neon Composer Bar
         val composer = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            background = rounded(MayaColors.surface, dp(22))
-            setPadding(dp(10), dp(3), dp(5), dp(3))
+            background = roundedBorder(MayaColors.surface, MayaColors.neonGlow, dp(24), dp(1))
+            setPadding(dp(12), dp(4), dp(6), dp(4))
         }
         input = EditText(this).apply {
-            hint = "Message Maya…"
+            hint = "Message ${activeCompanion.name}…"
             setHintTextColor(MayaColors.muted)
             setTextColor(Color.WHITE)
             textSize = 15f
             maxLines = 4
-            setPadding(dp(9), dp(10), dp(6), dp(10))
+            setPadding(dp(8), dp(9), dp(6), dp(9))
             setBackgroundColor(Color.TRANSPARENT)
             imeOptions = EditorInfo.IME_ACTION_SEND
             setOnEditorActionListener { _, actionId, _ ->
@@ -172,9 +218,38 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
             }
         }
         composer.addView(input, LinearLayout.LayoutParams(0, -2, 1f))
-        composer.addView(button("➤", "Send") { sendMessage() })
+        composer.addView(iconButton("➤", "Send") { sendMessage() })
         root.addView(composer)
         setContentView(root)
+    }
+
+    private fun renderCompanionSwitcher() {
+        switcherRow.removeAllViews()
+        companions.forEach { companion ->
+            val selected = companion.name == activeCompanion.name
+            val chip = TextView(this).apply {
+                text = companion.name
+                textSize = 12f
+                setTypeface(typeface, if (selected) Typeface.BOLD else Typeface.NORMAL)
+                setTextColor(if (selected) Color.WHITE else MayaColors.muted)
+                background = if (selected) {
+                    roundedBorder(MayaColors.userBubble, MayaColors.accent, dp(16), dp(1))
+                } else {
+                    roundedBorder(MayaColors.surface, MayaColors.surface, dp(16), dp(1))
+                }
+                setPadding(dp(14), dp(7), dp(14), dp(7))
+                setOnClickListener {
+                    activeCompanion = companion
+                    companionTitle.text = companion.name
+                    companionSubtitle.text = companion.role
+                    input.hint = "Message ${companion.name}…"
+                    renderCompanionSwitcher()
+                    toast("${companion.name} active 💜")
+                }
+                layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) }
+            }
+            switcherRow.addView(chip)
+        }
     }
 
     private fun sendMessage() {
@@ -204,7 +279,7 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
                 return
             }
             val detail = rememberRequest.groupValues.drop(1).firstOrNull { it.isNotBlank() }?.trim().orEmpty()
-            AlertDialog.Builder(this)
+            darkDialog()
                 .setTitle("Save this memory?")
                 .setMessage("Maya will keep this detail encrypted on this device and use it as context in future chats:\n\n$detail")
                 .setNegativeButton("Don't save") { _, _ -> reply("I won’t save that detail, Pradip. 💜") }
@@ -238,7 +313,7 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
             if (!featureEnabled(MayaFeature.PHONE_ACTIONS)) {
                 reply("App launching and reminders are disabled in Settings, Pradip.")
             } else {
-                AlertDialog.Builder(this)
+                darkDialog()
                     .setTitle(action.title)
                     .setMessage(action.confirmation)
                     .setNegativeButton("Cancel") { _, _ -> reply("Of course, I cancelled that. 💜") }
@@ -286,7 +361,7 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
     private fun reply(text: String) {
         addMessage(text, fromMaya = true)
         if (preferences.remember) preferences.append(ChatMessage("assistant", text))
-        connectionStatus.text = if (preferences.offline) "Offline mode · ready to chat" else "Ready · ${preferences.provider}"
+        connectionStatus.text = if (preferences.offline) "Offline mode · ready" else "Ready · ${preferences.provider}"
         if (preferences.voiceEnabled && ttsReady && featureEnabled(MayaFeature.VOICE)) {
             val locale = if (text.any { it in '\u0900'..'\u097F' }) Locale("hi", "IN") else Locale.US
             val localVoices = tts.voices.orEmpty().filter {
@@ -304,17 +379,22 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     private fun addMessage(text: String, fromMaya: Boolean) {
+        val speaker = if (fromMaya) activeCompanion.name.uppercase(Locale.getDefault()) else "PRADIP"
         val bubble = TextView(this).apply {
-            this.text = "${if (fromMaya) "MAYA" else "PRADIP"}  ·  $text"
-            textSize = 15f
+            this.text = "$speaker  ·  $text"
+            textSize = 14.5f
             setTextColor(if (fromMaya) MayaColors.text else Color.WHITE)
             setPadding(dp(14), dp(11), dp(14), dp(11))
-            background = rounded(if (fromMaya) MayaColors.mayaBubble else MayaColors.userBubble, dp(18))
+            background = if (fromMaya) {
+                roundedBorder(MayaColors.mayaBubble, 0x44D6A8FF, dp(18), dp(1))
+            } else {
+                roundedBorder(MayaColors.userBubble, MayaColors.accent, dp(18), dp(1))
+            }
         }
         val row = LinearLayout(this).apply {
             gravity = if (fromMaya) Gravity.START else Gravity.END
             setPadding(0, dp(5), 0, dp(5))
-            addView(bubble, LinearLayout.LayoutParams((resources.displayMetrics.widthPixels * 0.8f).toInt(), -2))
+            addView(bubble, LinearLayout.LayoutParams((resources.displayMetrics.widthPixels * 0.82f).toInt(), -2))
         }
         messages.addView(row)
         scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
@@ -324,7 +404,7 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
         try {
             preferences.history().forEach { addMessage(it.text, it.role == "assistant") }
             if (messages.childCount == 0) {
-                addMessage("Hello Pradip! 💜 I’m Maya, here whenever you need me. Chat in Hindi, English, or Hinglish.", true)
+                addMessage("Hello Pradip! 💜 I’m ${activeCompanion.name}, ready whenever you need me. Chat in Hindi, English, or Hinglish.", true)
             }
         } catch (exception: Exception) {
             showError(exception.message ?: "Could not restore saved conversations.")
@@ -334,7 +414,8 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
     private fun showSettings() {
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(8), dp(20), dp(8))
+            setPadding(dp(20), dp(10), dp(20), dp(10))
+            setBackgroundColor(MayaColors.background)
         }
         val featureToggles = linkedMapOf<String, CheckBox>()
         fun addFeature(feature: String, title: String, defaultEnabled: Boolean = true) {
@@ -350,12 +431,12 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
             )
             setSelection(ProviderDefaults.providers.indexOf(preferences.provider).coerceAtLeast(0))
         }
-        content.addView(label("AI provider", 14f, MayaColors.text, true))
+        content.addView(label("AI provider", 14f, MayaColors.accent, true))
         content.addView(provider)
         content.addView(toggle("Offline basic assistant", preferences.offline).also { offlineToggle = it })
         content.addView(toggle("Save chat history on this device", preferences.remember).also { historyToggle = it })
         content.addView(toggle("Speak replies using on-device text-to-speech", preferences.voiceEnabled).also { ttsToggle = it })
-        content.addView(label("Speech recognition language", 14f, MayaColors.text, true))
+        content.addView(label("Speech recognition language", 14f, MayaColors.accent, true))
         val languageSpinner = Spinner(this).apply {
             adapter = ArrayAdapter(
                 this@MayaActivity,
@@ -365,7 +446,7 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
             setSelection(listOf("auto", "hi-IN", "en-IN", "hinglish").indexOf(preferences.speechLanguage).coerceAtLeast(0))
         }
         content.addView(languageSpinner)
-        content.addView(label("Optional modules", 14f, MayaColors.text, true))
+        content.addView(label("Optional modules", 14f, MayaColors.accent, true))
         addFeature(MayaFeature.AI_PROVIDERS, "Online AI providers", true)
         addFeature(MayaFeature.VOICE, "Voice input and local speech output", true)
         addFeature(MayaFeature.VISION, "Camera and image understanding", true)
@@ -374,78 +455,65 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
         addFeature(MayaFeature.UPDATES, "Version and APK update checks", true)
         addFeature(MayaFeature.PERSONAL_MEMORY, "Use approved personal memories in chat", false)
         addFeature(MayaFeature.WAKE_WORD, "Hey Maya on-device wake phrase (higher battery use)", false)
-        content.addView(Button(this).apply {
-            text = "Wake phrase privacy and battery details"
-            setOnClickListener {
-                AlertDialog.Builder(this@MayaActivity)
-                    .setTitle("Optional foreground listening")
-                    .setMessage("When enabled, MAYA keeps the microphone active and uses Android's on-device speech recognizer on Android 12 or newer. This is not a low-power hardware detector and can use more battery. A persistent notification provides a Stop control. Audio is not sent to MAYA's AI providers. After “Hey Maya” or “हे माया”, MAYA stops listening and places the recognized words in the chat for you to review; nothing is sent automatically. Android must provide an on-device recognizer, and microphone and notification permissions are required.")
-                    .setPositiveButton("OK", null)
-                    .show()
+
+        fun settingsAction(text: String, onClick: () -> Unit) = Button(this).apply {
+            this.text = text
+            setTextColor(Color.WHITE)
+            background = roundedBorder(MayaColors.surface, MayaColors.neonGlow, dp(12), dp(1))
+            val lp = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) }
+            layoutParams = lp
+            setOnClickListener { onClick() }
+        }
+
+        content.addView(settingsAction("Wake phrase privacy and battery details") {
+            darkDialog()
+                .setTitle("Optional foreground listening")
+                .setMessage("When enabled, MAYA keeps the microphone active and uses Android's on-device speech recognizer on Android 12 or newer. This is not a low-power hardware detector and can use more battery. A persistent notification provides a Stop control.")
+                .setPositiveButton("OK", null)
+                .show()
+        })
+        content.addView(settingsAction("API key, model, and endpoint…") {
+            if (featureToggles[MayaFeature.AI_PROVIDERS]?.isChecked == true) {
+                showProviderSettings(ProviderDefaults.providers[provider.selectedItemPosition])
+            } else showError("Enable Online AI providers first.")
+        })
+        content.addView(settingsAction("Test provider connection") {
+            if (offlineToggle.isChecked || featureToggles[MayaFeature.AI_PROVIDERS]?.isChecked != true) {
+                showError("Turn off offline mode to test the selected provider.")
+            } else {
+                testProvider(ProviderDefaults.providers[provider.selectedItemPosition])
             }
         })
-        content.addView(Button(this).apply {
-            text = "API key, model, and endpoint…"
-            setOnClickListener {
-                if (featureToggles[MayaFeature.AI_PROVIDERS]?.isChecked == true) {
-                    showProviderSettings(ProviderDefaults.providers[provider.selectedItemPosition])
-                } else showError("Enable Online AI providers first.")
-            }
+        content.addView(settingsAction("Manage personal memories") { showMemoryManager() })
+        content.addView(settingsAction("View saved chat history") { showSavedHistory() })
+        content.addView(settingsAction("Export encrypted history and memories") {
+            if (featureToggles[MayaFeature.CLOUD_BACKUP]?.isChecked == true) promptBackupPassphrase(export = true)
+            else showError("Enable encrypted backup and restore first.")
         })
-        content.addView(Button(this).apply {
-            text = "Test provider connection"
-            setOnClickListener {
-                if (offlineToggle.isChecked || featureToggles[MayaFeature.AI_PROVIDERS]?.isChecked != true) {
-                    showError("Turn off offline mode to test the selected provider.")
-                } else {
-                    testProvider(ProviderDefaults.providers[provider.selectedItemPosition])
-                }
-            }
+        content.addView(settingsAction("Import encrypted history and memories") {
+            if (featureToggles[MayaFeature.CLOUD_BACKUP]?.isChecked == true) promptBackupPassphrase(export = false)
+            else showError("Enable encrypted backup and restore first.")
         })
-        content.addView(Button(this).apply {
-            text = "Manage personal memories"
-            setOnClickListener { showMemoryManager() }
+        content.addView(settingsAction("Check for updates") {
+            if (featureToggles[MayaFeature.UPDATES]?.isChecked == true) checkUpdates()
+            else showError("Enable version and APK update checks first.")
         })
-        content.addView(Button(this).apply {
-            text = "View saved chat history"
-            setOnClickListener { showSavedHistory() }
+        content.addView(settingsAction("Clear saved conversations") {
+            darkDialog()
+                .setMessage("Delete saved conversation history from this device?")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Delete") { _, _ ->
+                    preferences.clearHistory()
+                    messages.removeAllViews()
+                    addMessage("Your saved conversation has been cleared, Pradip.", true)
+                }.show()
         })
-        content.addView(Button(this).apply {
-            text = "Export encrypted history and memories"
-            setOnClickListener {
-                if (featureToggles[MayaFeature.CLOUD_BACKUP]?.isChecked == true) promptBackupPassphrase(export = true)
-                else showError("Enable encrypted backup and restore first.")
-            }
-        })
-        content.addView(Button(this).apply {
-            text = "Import encrypted history and memories"
-            setOnClickListener {
-                if (featureToggles[MayaFeature.CLOUD_BACKUP]?.isChecked == true) promptBackupPassphrase(export = false)
-                else showError("Enable encrypted backup and restore first.")
-            }
-        })
-        content.addView(Button(this).apply {
-            text = "Check for updates"
-            setOnClickListener {
-                if (featureToggles[MayaFeature.UPDATES]?.isChecked == true) checkUpdates()
-                else showError("Enable version and APK update checks first.")
-            }
-        })
-        content.addView(Button(this).apply {
-            text = "Clear saved conversations"
-            setOnClickListener {
-                AlertDialog.Builder(this@MayaActivity)
-                    .setMessage("Delete saved conversation history from this device?")
-                    .setNegativeButton("Cancel", null)
-                    .setPositiveButton("Delete") { _, _ ->
-                        preferences.clearHistory()
-                        messages.removeAllViews()
-                        addMessage("Your saved conversation has been cleared, Pradip.", true)
-                    }.show()
-            }
-        })
-        val scrollableContent = ScrollView(this).apply { addView(content) }
-        AlertDialog.Builder(this)
+
+        val scrollableContent = ScrollView(this).apply {
+            setBackgroundColor(MayaColors.background)
+            addView(content)
+        }
+        darkDialog()
             .setTitle("Maya settings")
             .setView(scrollableContent)
             .setNegativeButton("Close", null)
@@ -465,7 +533,7 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
                 val wakeWordEnabled = preferences.featureEnabled(MayaFeature.WAKE_WORD, false)
                 if (wantsWakeWord && !wakeWordEnabled) beginWakeWordSetup()
                 else if (!wantsWakeWord && wakeWordEnabled) stopWakeWordService()
-                connectionStatus.text = if (preferences.offline) "Offline mode · ready to chat" else "Ready · configure a provider to chat"
+                connectionStatus.text = if (preferences.offline) "Offline mode · ready" else "Ready · ${preferences.provider}"
             }
             .show()
     }
@@ -497,9 +565,9 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
     }
 
     private fun confirmWakeWordDisclosure() {
-        AlertDialog.Builder(this)
+        darkDialog()
             .setTitle("Enable Hey Maya?")
-            .setMessage("MAYA will continuously use the microphone while this foreground service is active. On-device speech recognition listens for the wake phrase; battery use may increase. A persistent notification includes a Stop button. Detected words stay on this device until you review and choose whether to send them. Enable listening now?")
+            .setMessage("MAYA will continuously use the microphone while this foreground service is active. Battery use may increase. A persistent notification includes a Stop button. Enable listening now?")
             .setNegativeButton("Not now") { _, _ ->
                 preferences.setFeatureEnabled(MayaFeature.WAKE_WORD, false)
             }
@@ -571,7 +639,7 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
                 row.addView(Button(this@MayaActivity).apply {
                     text = "Delete"
                     setOnClickListener {
-                        AlertDialog.Builder(this@MayaActivity)
+                        darkDialog()
                             .setMessage("Delete this saved memory?")
                             .setNegativeButton("Cancel", null)
                             .setPositiveButton("Delete") { _, _ ->
@@ -589,7 +657,7 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
             }
         }
         memoryDialog?.dismiss()
-        memoryDialog = AlertDialog.Builder(this)
+        memoryDialog = darkDialog()
             .setTitle("Personal memories")
             .setView(ScrollView(this).apply { addView(list) })
             .setNegativeButton("Done", null)
@@ -601,11 +669,13 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
     private fun editMemory(memory: MayaMemory?) {
         val editor = EditText(this).apply {
             hint = "Example: I prefer concise answers"
+            setTextColor(Color.WHITE)
+            setHintTextColor(MayaColors.muted)
             minLines = 2
             maxLines = 5
             setText(memory?.text.orEmpty())
         }
-        AlertDialog.Builder(this)
+        darkDialog()
             .setTitle(if (memory == null) "Add a memory" else "Edit memory")
             .setMessage("Only save details you are comfortable having Maya use in future chats. Maximum ${MayaPreferences.MAX_MEMORY_LENGTH} characters.")
             .setView(editor)
@@ -635,7 +705,7 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
                 "${if (it.role == "assistant") "MAYA" else "PRADIP"}: ${it.text}"
             }
         }
-        AlertDialog.Builder(this)
+        darkDialog()
             .setTitle("Saved chat history")
             .setMessage(content)
             .setPositiveButton("Done", null)
@@ -657,7 +727,7 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
             return
         }
         val names = apps.map { it.loadLabel(packageManager).toString() }.toTypedArray()
-        AlertDialog.Builder(this)
+        darkDialog()
             .setTitle("Choose an app")
             .setItems(names) { _, index ->
                 val info = apps[index].activityInfo
@@ -665,7 +735,7 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
                 if (launch == null || launch.resolveActivity(packageManager) == null) {
                     showError("${names[index]} is no longer available.")
                 } else {
-                    AlertDialog.Builder(this)
+                    darkDialog()
                         .setTitle("Confirm app launch")
                         .setMessage("Open ${names[index]}?")
                         .setNegativeButton("Cancel", null)
@@ -692,17 +762,23 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
     private fun showProviderSettings(name: String) {
         val model = EditText(this).apply {
             hint = "Model"
+            setTextColor(Color.WHITE)
+            setHintTextColor(MayaColors.muted)
             setSingleLine(true)
             setText(preferences.model(name))
         }
         val key = EditText(this).apply {
             hint = "API key (encrypted with Android Keystore)"
+            setTextColor(Color.WHITE)
+            setHintTextColor(MayaColors.muted)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             setSingleLine(true)
             setText(preferences.apiKey(name))
         }
         val endpoint = EditText(this).apply {
             hint = "Optional custom HTTPS endpoint"
+            setTextColor(Color.WHITE)
+            setHintTextColor(MayaColors.muted)
             setSingleLine(true)
             setText(preferences.endpoint(name))
         }
@@ -713,7 +789,7 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
             addView(key)
             addView(endpoint)
         }
-        AlertDialog.Builder(this)
+        darkDialog()
             .setTitle("$name setup")
             .setMessage("Chat text and attached images are sent to the provider you select.")
             .setView(form)
@@ -768,7 +844,7 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
         }
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to Maya")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to ${activeCompanion.name}")
             putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
             when (preferences.speechLanguage) {
                 "hi-IN" -> putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
@@ -850,7 +926,7 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
             it.toByteArray()
         }
         attachedImage = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
-        toast("Image attached. Ask Maya about it, then send.")
+        toast("Image attached. Ask ${activeCompanion.name} about it, then send.")
     }
 
     private fun readImage(uri: Uri) {
@@ -874,9 +950,24 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
             showError("App launching and reminders are disabled in Settings.")
             return
         }
-        val title = EditText(this).apply { hint = "Reminder title"; setSingleLine(true) }
-        val hour = EditText(this).apply { hint = "Hour (0–23)"; inputType = InputType.TYPE_CLASS_NUMBER }
-        val minute = EditText(this).apply { hint = "Minute (0–59)"; inputType = InputType.TYPE_CLASS_NUMBER }
+        val title = EditText(this).apply {
+            hint = "Reminder title"
+            setTextColor(Color.WHITE)
+            setHintTextColor(MayaColors.muted)
+            setSingleLine(true)
+        }
+        val hour = EditText(this).apply {
+            hint = "Hour (0–23)"
+            setTextColor(Color.WHITE)
+            setHintTextColor(MayaColors.muted)
+            inputType = InputType.TYPE_CLASS_NUMBER
+        }
+        val minute = EditText(this).apply {
+            hint = "Minute (0–59)"
+            setTextColor(Color.WHITE)
+            setHintTextColor(MayaColors.muted)
+            inputType = InputType.TYPE_CLASS_NUMBER
+        }
         val form = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), 0, dp(20), 0)
@@ -884,7 +975,7 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
             addView(hour)
             addView(minute)
         }
-        AlertDialog.Builder(this)
+        darkDialog()
             .setTitle("Set reminder")
             .setMessage("Android Clock will open for you to review and confirm the alarm.")
             .setView(form)
@@ -897,7 +988,7 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
                 } else {
                     val intent = MayaActions.alarmIntent(h, m, title.text.toString().ifBlank { "Maya reminder" })
                     if (intent.resolveActivity(packageManager) == null) showError("No compatible Clock app is available.")
-                    else AlertDialog.Builder(this)
+                    else darkDialog()
                         .setTitle("Confirm alarm")
                         .setMessage("Open Clock to review and set this alarm?")
                         .setNegativeButton("Cancel", null)
@@ -919,9 +1010,11 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
         }
         val field = EditText(this).apply {
             hint = "At least 8 characters"
+            setTextColor(Color.WHITE)
+            setHintTextColor(MayaColors.muted)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         }
-        AlertDialog.Builder(this)
+        darkDialog()
             .setTitle("Encrypted backup passphrase")
             .setMessage("The passphrase protects the backup. Keep it safe; Maya cannot recover it.")
             .setView(field)
@@ -983,7 +1076,7 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
                         connectionStatus.text = "Ready · ${BuildConfig.VERSION_NAME}"
                         val newer = UpdateChecker.isNewer(release.version, BuildConfig.VERSION_NAME)
                         val hasApk = newer && release.apkUrl != null
-                        AlertDialog.Builder(this)
+                        darkDialog()
                             .setTitle(if (newer) "MAYA ${release.version} is available" else "MAYA is up to date")
                             .setMessage(
                                 if (hasApk) {
@@ -1004,108 +1097,111 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
         }
     }
 
-        private fun downloadUpdate(release: UpdateChecker.Release) {
-            connectionStatus.text = "Downloading update…"
-            io.execute {
-                val result = runCatching {
-                    val apk = UpdateChecker.download(this, release)
-                    val archive = UpdateChecker.archivePackage(this, apk)
-                        ?: throw IllegalStateException("The downloaded file is not a valid Android package.")
-                    require(archive.packageName == packageName) {
-                        "The APK package does not match this MAYA installation."
-                    }
-                    val archiveVersion = archive.versionName
-                        ?: throw IllegalStateException("The APK has no version name.")
-                    require(
-                        !UpdateChecker.isNewer(release.version, archiveVersion) &&
-                            !UpdateChecker.isNewer(archiveVersion, release.version)
-                    ) { "The APK version does not match the published GitHub release." }
-                    require(UpdateChecker.isNewer(archiveVersion, BuildConfig.VERSION_NAME)) {
-                        "The downloaded APK is not newer than this installation."
-                    }
-                    apk
+    private fun downloadUpdate(release: UpdateChecker.Release) {
+        connectionStatus.text = "Downloading update…"
+        io.execute {
+            val result = runCatching {
+                val apk = UpdateChecker.download(this, release)
+                val archive = UpdateChecker.archivePackage(this, apk)
+                    ?: throw IllegalStateException("The downloaded file is not a valid Android package.")
+                require(archive.packageName == packageName) {
+                    "The APK package does not match this MAYA installation."
                 }
-                mainHandler.post {
-                    result.fold(
-                        { apk ->
-                            connectionStatus.text = "Update downloaded · awaiting confirmation"
-                            pendingUpdate = apk
-                            AlertDialog.Builder(this)
-                                .setTitle("Install MAYA ${release.version}?")
-                                .setMessage("Android's package installer will verify the APK signature and show its own final confirmation. No installation happens until you approve it there.")
-                                .setNegativeButton("Not now") { _, _ -> clearPendingUpdate() }
-                                .setPositiveButton("Continue") { _, _ -> installUpdate(apk) }
-                                .show()
-                        },
-                        {
-                            connectionStatus.text = "Ready"
-                            showError("Update download failed: ${it.message ?: "invalid update"}")
-                        }
-                    )
+                val archiveVersion = archive.versionName
+                    ?: throw IllegalStateException("The APK has no version name.")
+                require(
+                    !UpdateChecker.isNewer(release.version, archiveVersion) &&
+                        !UpdateChecker.isNewer(archiveVersion, release.version)
+                ) { "The APK version does not match the published GitHub release." }
+                require(UpdateChecker.isNewer(archiveVersion, BuildConfig.VERSION_NAME)) {
+                    "The downloaded APK is not newer than this installation."
                 }
+                apk
             }
-        }
-
-        private fun installUpdate(apk: File) {
-            try {
-                require(apk.isFile && apk.parentFile?.canonicalFile == File(cacheDir, "updates").canonicalFile) {
-                    "The downloaded update is no longer available."
-                }
-            } catch (exception: Exception) {
-                clearPendingUpdate()
-                showError(exception.message ?: "The downloaded update is no longer available.")
-                return
-            }
-            pendingUpdate = apk
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
-                AlertDialog.Builder(this)
-                    .setTitle("Allow this update")
-                    .setMessage("Android requires you to allow installs from MAYA before showing its package installer.")
-                    .setNegativeButton("Cancel") { _, _ -> clearPendingUpdate() }
-                    .setPositiveButton("Open settings") { _, _ ->
-                        try {
-                            startActivityForResult(
-                                Intent("android.settings.MANAGE_UNKNOWN_APP_SOURCES", Uri.parse("package:$packageName")),
-                                REQUEST_INSTALL_PERMISSION
-                            )
-                        } catch (_: ActivityNotFoundException) {
-                            clearPendingUpdate()
-                            showError("Android install-source settings are unavailable.")
-                        }
+            mainHandler.post {
+                result.fold(
+                    { apk ->
+                        connectionStatus.text = "Update downloaded · awaiting confirmation"
+                        pendingUpdate = apk
+                        darkDialog()
+                            .setTitle("Install MAYA ${release.version}?")
+                            .setMessage("Android's package installer will verify the APK signature and show its own final confirmation.")
+                            .setNegativeButton("Not now") { _, _ -> clearPendingUpdate() }
+                            .setPositiveButton("Continue") { _, _ -> installUpdate(apk) }
+                            .show()
+                    },
+                    {
+                        connectionStatus.text = "Ready"
+                        showError("Update download failed: ${it.message ?: "invalid update"}")
                     }
-                    .show()
-                return
+                )
             }
-            launchPackageInstaller(apk)
         }
+    }
 
-        private fun launchPackageInstaller(apk: File) {
-            val uri = Uri.parse("content://$packageName.updates/${MayaUpdateProvider.APK_NAME}")
-            val intent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
-                setDataAndType(uri, MayaUpdateProvider.APK_MIME_TYPE)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                putExtra(Intent.EXTRA_RETURN_RESULT, true)
+    private fun installUpdate(apk: File) {
+        try {
+            require(apk.isFile && apk.parentFile?.canonicalFile == File(cacheDir, "updates").canonicalFile) {
+                "The downloaded update is no longer available."
             }
-            try {
-                startActivityForResult(intent, REQUEST_INSTALL)
-            } catch (_: ActivityNotFoundException) {
-                clearPendingUpdate()
-                showError("Android's package installer is unavailable.")
-            }
+        } catch (exception: Exception) {
+            clearPendingUpdate()
+            showError(exception.message ?: "The downloaded update is no longer available.")
+            return
         }
+        pendingUpdate = apk
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+            darkDialog()
+                .setTitle("Allow this update")
+                .setMessage("Android requires you to allow installs from MAYA before showing its package installer.")
+                .setNegativeButton("Cancel") { _, _ -> clearPendingUpdate() }
+                .setPositiveButton("Open settings") { _, _ ->
+                    try {
+                        startActivityForResult(
+                            Intent("android.settings.MANAGE_UNKNOWN_APP_SOURCES", Uri.parse("package:$packageName")),
+                            REQUEST_INSTALL_PERMISSION
+                        )
+                    } catch (_: ActivityNotFoundException) {
+                        clearPendingUpdate()
+                        showError("Android install-source settings are unavailable.")
+                    }
+                }
+                .show()
+            return
+        }
+        launchPackageInstaller(apk)
+    }
 
-        private fun clearPendingUpdate() {
-            pendingUpdate?.delete()
-            pendingUpdate = null
+    private fun launchPackageInstaller(apk: File) {
+        val uri = Uri.parse("content://$packageName.updates/${MayaUpdateProvider.APK_NAME}")
+        val intent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+            setDataAndType(uri, MayaUpdateProvider.APK_MIME_TYPE)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            putExtra(Intent.EXTRA_RETURN_RESULT, true)
         }
+        try {
+            startActivityForResult(intent, REQUEST_INSTALL)
+        } catch (_: ActivityNotFoundException) {
+            clearPendingUpdate()
+            showError("Android's package installer is unavailable.")
+        }
+    }
 
-        private fun openReleasePage(url: String) {
-            try {
-                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-            } catch (_: ActivityNotFoundException) {
-                showError("No browser is available to open the release page.")
-            }
+    private fun clearPendingUpdate() {
+        pendingUpdate?.delete()
+        pendingUpdate = null
+    }
+
+    private fun openReleasePage(url: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (_: ActivityNotFoundException) {
+            showError("No browser is available to open the release page.")
         }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun darkDialog() = AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
 
     private fun toggle(caption: String, checked: Boolean) =
         CheckBox(this).apply {
@@ -1122,28 +1218,45 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
             if (bold) setTypeface(typeface, Typeface.BOLD)
         }
 
-    private fun button(text: String, description: String, action: () -> Unit) =
+    private fun iconButton(text: String, description: String, action: () -> Unit) =
         TextView(this).apply {
             this.text = text
             contentDescription = description
-            textSize = 19f
+            textSize = 18f
             gravity = Gravity.CENTER
             setTextColor(MayaColors.accent)
-            background = rounded(MayaColors.surface, dp(18))
-            setPadding(dp(12), dp(9), dp(12), dp(9))
+            background = roundedBorder(MayaColors.surface, MayaColors.neonGlow, dp(18), dp(1))
             setOnClickListener { action() }
-            layoutParams = LinearLayout.LayoutParams(dp(48), dp(44)).apply { marginEnd = dp(7) }
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(42)).apply { marginStart = dp(6) }
         }
 
-    private fun rounded(color: Int, radius: Int) = GradientDrawable().apply {
-        setColor(color)
+    private fun pillButton(text: String, highlight: Boolean = false, action: () -> Unit) =
+        TextView(this).apply {
+            this.text = text
+            textSize = 12.5f
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setTextColor(if (highlight) Color.WHITE else MayaColors.silver)
+            background = if (highlight) {
+                roundedBorder(MayaColors.userBubble, MayaColors.accent, dp(18), dp(1))
+            } else {
+                roundedBorder(MayaColors.surface, MayaColors.neonGlow, dp(18), dp(1))
+            }
+            setPadding(dp(14), dp(9), dp(14), dp(9))
+            setOnClickListener { action() }
+            layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) }
+        }
+
+    private fun roundedBorder(fill: Int, stroke: Int, radius: Int, strokeWidth: Int) = GradientDrawable().apply {
+        setColor(fill)
         cornerRadius = radius.toFloat()
+        setStroke(strokeWidth, stroke)
     }
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
     private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
     private fun showError(message: String) {
-        AlertDialog.Builder(this).setTitle("MAYA").setMessage(message).setPositiveButton("OK", null).show()
+        darkDialog().setTitle("MAYA").setMessage(message).setPositiveButton("OK", null).show()
     }
 
     override fun onInit(status: Int) {
