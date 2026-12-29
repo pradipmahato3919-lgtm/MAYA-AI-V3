@@ -59,13 +59,13 @@ class MayaActivity : Activity(), TextToSpeech.OnInitListener {
     private var captureImageFile: File? = null
     private var memoryDialog: AlertDialog? = null
 
-    private data class Companion(val name: String, val role: String)
+    private data class CompanionProfile(val name: String, val role: String)
     private val companions = listOf(
-        Companion("MAYA AI 3", "Signature AI companion · Ready"),
-        Companion("Sakura", "Warm & caring companion"),
-        Companion("Aria", "Smart & calm assistant"),
-        Companion("Rin", "Energetic & cheerful friend"),
-        Companion("Kira", "Night & chill companion")
+        CompanionProfile("MAYA AI 3", "Signature AI companion · Ready"),
+        CompanionProfile("Sakura", "Warm & caring companion"),
+        CompanionProfile("Aria", "Smart & calm assistant"),
+        CompanionProfile("Rin", "Energetic & cheerful friend"),
+        CompanionProfile("Kira", "Night & chill companion")
     )
     private var activeCompanion = companions.first()
 
